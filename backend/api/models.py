@@ -526,7 +526,7 @@ class LiveChatMessage(models.Model):
         indexes = [
             models.Index(
                 fields=["session", "created_at"],
-                name="livechat_msg_session_created_idx",
+                name="lcmsg_sess_created_idx",
             ),
         ]
 
