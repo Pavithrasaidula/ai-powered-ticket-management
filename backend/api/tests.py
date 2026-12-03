@@ -2,6 +2,10 @@
 from django.contrib.auth import get_user_model
 from django.test import TestCase, RequestFactory
 from types import SimpleNamespace
+from datetime import timedelta
+
+from django.core.management import call_command
+from django.utils import timezone
 
 from api.models import CompanyMembership, Role
 from api.permissions import HasCompanyPermission, IsCompanyAdmin, IsCompanyMember
@@ -360,6 +364,8 @@ from api.models import (
     Complaint,
     Ticket,
     ConversationMessage,
+    MessageReadReceipt,
+    TicketSLA,
     TicketFeedback,
 )
 
@@ -480,6 +486,117 @@ class ConversationAndFeedbackTests(TestCase):
         self.client.force_authenticate(user=self.agent)
         response = self.client.get(self.base + "agent/complaints/")
         self.assertEqual(response.status_code, 200)
+
+    def test_admin_view_does_not_mark_message_read_for_assigned_agent(self):
+        self.client.force_authenticate(user=self.customer_user)
+        url = self.base + f"tickets/{self.ticket.id}/messages/"
+        created = self.client.post(
+            url,
+            {"message": "Please help with this issue"},
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201)
+        message_id = created.data["data"]["id"]
+
+        # An administrator can view the conversation, but that must not
+        # count as the assigned agent having read the customer's message.
+        self.client.force_authenticate(user=self.admin)
+        admin_response = self.client.get(url)
+        self.assertEqual(admin_response.status_code, 200)
+        self.assertTrue(
+            MessageReadReceipt.objects.filter(
+                message_id=message_id,
+                reader=self.admin,
+            ).exists()
+        )
+        self.assertFalse(
+            MessageReadReceipt.objects.filter(
+                message_id=message_id,
+                reader=self.agent,
+            ).exists()
+        )
+
+        self.client.force_authenticate(user=self.customer_user)
+        customer_response = self.client.get(url)
+        self.assertFalse(customer_response.data[0]["is_read"])
+
+        self.client.force_authenticate(user=self.agent)
+        agent_response = self.client.get(url)
+        self.assertTrue(agent_response.data[0]["is_read"])
+
+        self.client.force_authenticate(user=self.customer_user)
+        sender_response = self.client.get(url)
+        self.assertTrue(sender_response.data[0]["is_read"])
+        self.assertIsNotNone(sender_response.data[0]["read_at"])
+
+    def test_internal_note_does_not_satisfy_first_response_sla(self):
+        policy = SLAPolicy.objects.create(
+            company=self.company,
+            name="Conversation SLA",
+            priority="medium",
+            first_response_minutes=30,
+            resolution_minutes=240,
+        )
+        TicketSLA.objects.create(
+            ticket=self.ticket,
+            policy=policy,
+            response_due_at=timezone.now() + timedelta(minutes=30),
+            resolution_due_at=timezone.now() + timedelta(minutes=240),
+        )
+        url = self.base + f"tickets/{self.ticket.id}/messages/"
+
+        self.client.force_authenticate(user=self.agent)
+        internal_response = self.client.post(
+            url,
+            {"message": "Internal investigation", "is_internal": True},
+            format="json",
+        )
+        self.assertEqual(internal_response.status_code, 201)
+        self.ticket.sla.refresh_from_db()
+        self.assertIsNone(self.ticket.sla.first_responded_at)
+
+        public_response = self.client.post(
+            url,
+            {"message": "We are working on your issue"},
+            format="json",
+        )
+        self.assertEqual(public_response.status_code, 201)
+        self.ticket.sla.refresh_from_db()
+        self.assertIsNotNone(self.ticket.sla.first_responded_at)
+
+    def test_sla_breach_command_notifies_once(self):
+        policy = SLAPolicy.objects.create(
+            company=self.company,
+            name="Overdue SLA",
+            priority="medium",
+            first_response_minutes=1,
+            resolution_minutes=2,
+        )
+        now = timezone.now()
+        sla = TicketSLA.objects.create(
+            ticket=self.ticket,
+            policy=policy,
+            response_due_at=now - timedelta(minutes=5),
+            resolution_due_at=now - timedelta(minutes=10),
+        )
+
+        call_command("process_sla_breaches")
+        sla.refresh_from_db()
+        self.assertIsNotNone(sla.first_response_breached_at)
+        self.assertIsNotNone(sla.resolution_breached_at)
+
+        first_count = Notification.objects.filter(
+            ticket=self.ticket,
+            kind="sla_breach",
+        ).count()
+        self.assertEqual(first_count, 4)
+
+        call_command("process_sla_breaches")
+        second_count = Notification.objects.filter(
+            ticket=self.ticket,
+            kind="sla_breach",
+        ).count()
+        self.assertEqual(second_count, first_count)
 
     def test_feedback_requires_closed_ticket_and_one_rating(self):
         self.ticket.status = "closed"
