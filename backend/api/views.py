@@ -487,10 +487,26 @@ class LoginView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
+        memberships = list(
+            CompanyMembership.objects.filter(
+                user=user,
+                is_active=True,
+                company__is_active=True,
+            ).select_related("company", "role")
+        )
         refresh = RefreshToken.for_user(user)
 
         return Response({
             "message": "Login successful",
+            "requires_company_selection": not bool(memberships),
+            "companies": [
+                {
+                    "id": item.company_id,
+                    "name": item.company.name,
+                    "role": item.role.slug,
+                }
+                for item in memberships
+            ],
             "user": {
                 "id": user.id,
                 "username": user.username,
