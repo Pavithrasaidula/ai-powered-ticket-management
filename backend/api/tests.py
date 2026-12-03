@@ -452,6 +452,60 @@ class SupportPlatformAPITests(TestCase):
             1
         )
 
+    def test_non_member_cannot_read_company_faqs(self):
+        outsider = User.objects.create_user(
+            username="faq-outsider",
+            email="faq-outsider@example.test",
+            password="Strong-test-pass-123",
+        )
+        self.client.force_authenticate(user=outsider)
+        response = self.client.get(self.base + "faqs/")
+        self.assertEqual(response.status_code, 403)
+
+    def test_faqs_from_inactive_categories_are_not_published(self):
+        category = FAQCategory.objects.create(
+            company=self.company,
+            name="Inactive category",
+            is_active=False,
+        )
+        FAQArticle.objects.create(
+            company=self.company,
+            category=category,
+            question="Hidden question?",
+            answer="Hidden answer",
+            is_published=True,
+            created_by=self.admin,
+        )
+        response = self.client.get(self.base + "faqs/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, [])
+
+    def test_sla_policy_rejects_invalid_priority_and_boolean_values(self):
+        invalid_priority = self.client.post(
+            self.base + "admin/sla-policies/",
+            {
+                "name": "Invalid priority",
+                "priority": ["urgent"],
+                "first_response_minutes": 60,
+                "resolution_minutes": 480,
+            },
+            format="json",
+        )
+        self.assertEqual(invalid_priority.status_code, 400)
+
+        invalid_boolean = self.client.post(
+            self.base + "admin/sla-policies/",
+            {
+                "name": "Invalid boolean",
+                "priority": "medium",
+                "first_response_minutes": 60,
+                "resolution_minutes": 480,
+                "is_active": "false",
+            },
+            format="json",
+        )
+        self.assertEqual(invalid_boolean.status_code, 400)
+
     def test_company_settings_are_scoped_and_persisted(self):
         response = self.client.patch(
             self.base + "admin/settings/",
