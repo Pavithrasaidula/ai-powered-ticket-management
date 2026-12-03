@@ -1972,7 +1972,7 @@ class TicketConversationView(APIView):
                 valid_signature = header.startswith(b"\x89PNG\r\n\x1a\n")
             elif extension in (".jpg", ".jpeg"):
                 valid_signature = header.startswith(b"\xff\xd8\xff")
-            elif extension == ".doc":
+            elif extension in (".doc", ".xls"):
                 valid_signature = header.startswith(
                     b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
                 )
