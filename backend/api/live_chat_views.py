@@ -514,7 +514,14 @@ class LiveChatSessionEndView(APIView):
             if session.assigned_agent_id:
                 recipients = [session.assigned_agent]
             else:
-                recipients = []
+                recipients = [
+                    item.user
+                    for item in CompanyMembership.objects.filter(
+                        company_id=company_id,
+                        is_active=True,
+                        role__slug__in=("agent", "company_admin"),
+                    ).select_related("user")
+                ]
         else:
             recipients = [session.customer]
 
