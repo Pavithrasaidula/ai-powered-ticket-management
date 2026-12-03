@@ -36,6 +36,7 @@ from api.models import (
     TicketCategory,
     TicketStatusHistory,
     ConversationMessage,
+    MessageReadReceipt,
     ConversationAttachment,
     Role,
     FAQCategory,
@@ -1517,7 +1518,37 @@ class TicketConversationView(APIView):
 
         return ticket, is_customer, (is_admin or is_agent)
 
-    def serialize_message(self, message):
+    def serialize_message(self, message, ticket, customer_user_id):
+        receipts = list(message.read_receipts.all())
+
+        if message.is_internal:
+            # Internal notes are shared by support staff. A view by another
+            # authorized staff member counts as a read.
+            read_receipt = next(
+                (
+                    receipt for receipt in receipts
+                    if receipt.reader_id != message.sender_id
+                ),
+                None,
+            )
+        else:
+            # Public customer messages are read by the assigned agent;
+            # public staff replies are read by the customer. An admin
+            # opening the thread is not a substitute for either recipient.
+            expected_reader_id = (
+                ticket.assigned_agent_id
+                if customer_user_id and message.sender_id == customer_user_id
+                else customer_user_id
+            )
+            read_receipt = next(
+                (
+                    receipt for receipt in receipts
+                    if expected_reader_id is not None
+                    and receipt.reader_id == expected_reader_id
+                ),
+                None,
+            )
+
         return {
             "id": message.id,
             "ticket_id": message.ticket_id,
@@ -1528,11 +1559,8 @@ class TicketConversationView(APIView):
             "message": message.message,
             "is_internal": message.is_internal,
             "created_at": message.created_at,
-
-            # READ RECEIPT FIELDS
-            "is_read": message.read_at is not None,
-            "read_at": message.read_at,
-
+            "is_read": read_receipt is not None,
+            "read_at": read_receipt.read_at if read_receipt else None,
             "attachments": [
                 {
                     "id": item.id,
@@ -1558,33 +1586,33 @@ class TicketConversationView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        customer_user_id = User.objects.filter(
+            email__iexact=ticket.customer.email,
+            is_active=True,
+        ).values_list("id", flat=True).first()
+
         messages = ticket.conversation_messages.select_related(
             "sender"
         ).prefetch_related(
-            "attachments"
+            "attachments",
+            "read_receipts",
         )
 
         # Customers must not see internal notes.
         if is_customer:
             messages = messages.filter(is_internal=False)
 
-        # READ RECEIPT:
-        # Mark incoming customer-visible messages as read automatically.
-        # Do not mark the current user's own messages as read.
-        # Do not mark internal notes as read.
-        messages.filter(
-            is_internal=False,
-        ).exclude(
-            sender=request.user,
-        ).filter(
-            read_at__isnull=True,
-        ).update(
-            read_at=timezone.now(),
-        )
+        # Opening the conversation is the read action. Store a receipt for
+        # this exact reader; do not overwrite a global message timestamp.
+        for incoming_message in messages.exclude(sender=request.user):
+            MessageReadReceipt.objects.get_or_create(
+                message=incoming_message,
+                reader=request.user,
+            )
 
         return Response(
             [
-                self.serialize_message(item)
+                self.serialize_message(item, ticket, customer_user_id)
                 for item in messages
             ],
             status=status.HTTP_200_OK,
@@ -1739,25 +1767,35 @@ class TicketConversationView(APIView):
             ip_address=request.META.get("REMOTE_ADDR"),
         )
 
-        # The first staff reply satisfies the first-response SLA clock.
+        # Only a customer-visible staff reply satisfies first response.
+        # Internal notes must not stop the customer's response clock.
         if (
             staff
+            and not is_internal
             and hasattr(ticket, "sla")
             and ticket.sla.first_responded_at is None
         ):
             ticket.sla.first_responded_at = timezone.now()
             ticket.sla.save(update_fields=["first_responded_at"])
 
+        customer_user_id = User.objects.filter(
+            email__iexact=ticket.customer.email,
+            is_active=True,
+        ).values_list("id", flat=True).first()
+
         message = ConversationMessage.objects.select_related(
             "sender"
         ).prefetch_related(
-            "attachments"
+            "attachments",
+            "read_receipts",
         ).get(pk=message.pk)
 
         return Response(
             {
                 "message": "Conversation message created successfully.",
-                "data": self.serialize_message(message),
+                "data": self.serialize_message(
+                    message, ticket, customer_user_id
+                ),
             },
             status=status.HTTP_201_CREATED,
         )
