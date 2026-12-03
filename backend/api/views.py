@@ -1725,19 +1725,37 @@ class TicketConversationView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        message_text = str(
-            request.data.get("message", "")
-        ).strip()
-
-        if not message_text:
+        raw_message = request.data.get("message", "")
+        if not isinstance(raw_message, str):
             return Response(
-                {"message": "This field is required."},
+                {"message": ["Expected a text value."]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        is_internal = str(
-            request.data.get("is_internal", "false")
-        ).lower() in ("true", "1", "yes")
+        message_text = raw_message.strip()
+        if not message_text:
+            return Response(
+                {"message": ["This field is required."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(message_text) > 10000:
+            return Response(
+                {"message": ["Message cannot exceed 10000 characters."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        raw_is_internal = request.data.get("is_internal", False)
+        if isinstance(raw_is_internal, bool):
+            is_internal = raw_is_internal
+        elif str(raw_is_internal).lower() in ("true", "1"):
+            is_internal = True
+        elif str(raw_is_internal).lower() in ("false", "0", ""):
+            is_internal = False
+        else:
+            return Response(
+                {"is_internal": ["Expected true or false."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         if is_internal and not staff:
             return Response(
