@@ -2317,6 +2317,19 @@ class BulkFAQView(APIView):
             question = str(item.get("question", "")).strip()
             answer = str(item.get("answer", "")).strip()
             category_id = item.get("category")
+            if isinstance(category_id, bool):
+                category_id = None
+            else:
+                try:
+                    category_id = int(category_id)
+                except (TypeError, ValueError):
+                    category_id = None
+
+            if not question or len(question) > 255 or not answer:
+                return Response(
+                    {"error": f"FAQ at index {index} has invalid question or answer text."},
+                    status=400,
+                )
 
             category = FAQCategory.objects.filter(
                 id=category_id,
@@ -2338,6 +2351,11 @@ class BulkFAQView(APIView):
             link = str(item.get("link", "")).strip()
 
             if link:
+                if len(link) > 500:
+                    return Response(
+                        {"error": f"URL at FAQ index {index} is too long."},
+                        status=400,
+                    )
                 from django.core.validators import URLValidator
                 from django.core.exceptions import ValidationError
 
@@ -2423,11 +2441,15 @@ class FAQCategoryView(APIView):
                 status=403,
             )
 
+        categories = FAQCategory.objects.filter(
+            company_id=company_id,
+        )
+        if not admin_required(request.user, company_id):
+            categories = categories.filter(is_active=True)
+
         return Response(
             list(
-                FAQCategory.objects.filter(
-                    company_id=company_id
-                ).values(
+                categories.values(
                     "id",
                     "name",
                     "description",
@@ -2436,6 +2458,7 @@ class FAQCategoryView(APIView):
             )
         )
 
+    @transaction.atomic
     def post(self, request, company_id):
         if not admin_required(request.user, company_id):
             return Response(
@@ -2443,11 +2466,18 @@ class FAQCategoryView(APIView):
                 status=403,
             )
 
-        name = str(request.data.get("name", "")).strip()
-
-        if not name:
+        raw_name = request.data.get("name", "")
+        description = request.data.get("description", "")
+        if not isinstance(raw_name, str) or not isinstance(description, str):
             return Response(
-                {"name": ["This field is required."]},
+                {"error": "Category name and description must be text."},
+                status=400,
+            )
+
+        name = raw_name.strip()
+        if not name or len(name) > 120:
+            return Response(
+                {"name": ["Provide a name of at most 120 characters."]},
                 status=400,
             )
 
@@ -2455,7 +2485,7 @@ class FAQCategoryView(APIView):
             company_id=company_id,
             name=name,
             defaults={
-                "description": request.data.get("description", ""),
+                "description": description.strip(),
             },
         )
 
@@ -2464,6 +2494,16 @@ class FAQCategoryView(APIView):
                 {"name": ["This category already exists."]},
                 status=400,
             )
+
+        audit(
+            company_id,
+            request.user,
+            "faq_category.created",
+            "FAQCategory",
+            obj.id,
+            {"name": obj.name},
+            request,
+        )
 
         return Response(
             {"id": obj.id, "name": obj.name},
@@ -2546,6 +2586,15 @@ class SLAPolicyView(APIView):
             return Response(
                 {"error": "SLA minute values must be positive integers."},
                 status=400,
+            )
+
+        if SLAPolicy.objects.filter(
+            company_id=company_id,
+            name__iexact=name.strip(),
+        ).exists():
+            return Response(
+                {"name": ["An SLA policy with this name already exists."]},
+                status=409,
             )
 
         obj = SLAPolicy.objects.create(
