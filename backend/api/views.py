@@ -2742,24 +2742,26 @@ class TicketFeedbackView(APIView):
             )
 
         raw_rating = request.data.get("rating")
-        if isinstance(raw_rating, bool):
+        if (
+            isinstance(raw_rating, bool)
+            or not str(raw_rating).isdigit()
+        ):
             return Response(
                 {"rating": ["Provide an integer from 1 to 5."]},
                 status=400,
             )
 
-        try:
-            rating = int(raw_rating)
-
-        except (TypeError, ValueError):
-            return Response(
-                {"rating": ["Provide an integer from 1 to 5."]},
-                status=400,
-            )
-
+        rating = int(raw_rating)
         if rating < 1 or rating > 5:
             return Response(
                 {"rating": ["Rating must be between 1 and 5."]},
+                status=400,
+            )
+
+        comment = request.data.get("comment", "")
+        if not isinstance(comment, str) or len(comment) > 5000:
+            return Response(
+                {"comment": ["Comment must be text up to 5000 characters."]},
                 status=400,
             )
 
@@ -2769,9 +2771,7 @@ class TicketFeedbackView(APIView):
                 "company_id": company_id,
                 "customer": ticket.customer,
                 "rating": rating,
-                "comment": str(
-                    request.data.get("comment", "")
-                ),
+                "comment": comment.strip(),
             },
         )
 
@@ -3036,9 +3036,13 @@ class AISupportView(APIView):
             )
 
         # Get the customer's question
-        question = str(
-            request.data.get("question", "")
-        ).strip()
+        raw_question = request.data.get("question", "")
+        if not isinstance(raw_question, str):
+            return Response(
+                {"question": ["Expected a text value."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        question = raw_question.strip()
 
         if not question:
             return Response(
