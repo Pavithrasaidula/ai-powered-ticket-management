@@ -4,6 +4,7 @@
 # =====================================================
 
 from django.db import transaction
+from django.http import FileResponse
 from django.db.models import Count, Avg
 from django.utils import timezone
 from django.utils.text import slugify
@@ -1567,7 +1568,7 @@ class TicketConversationView(APIView):
                     "name": item.original_name,
                     "content_type": item.content_type,
                     "size": item.size,
-                    "url": item.file.url if item.file else None,
+                    "url": (f"/api/companies/{ticket.company_id}/tickets/{ticket.id}/attachments/{item.id}/" if item.file else None),
                 }
                 for item in message.attachments.all()
             ],
@@ -1674,6 +1675,8 @@ class TicketConversationView(APIView):
             )
 
         import os
+        import mimetypes
+        import zipfile
 
         allowed_extensions = {
             ".pdf",
@@ -1711,6 +1714,52 @@ class TicketConversationView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+            # Validate file signatures rather than trusting the browser's
+            # Content-Type header or the filename extension alone.
+            header = uploaded.read(16)
+            uploaded.seek(0)
+            valid_signature = True
+
+            if extension == ".pdf":
+                valid_signature = header.startswith(b"%PDF-")
+            elif extension == ".png":
+                valid_signature = header.startswith(b"\x89PNG\r\n\x1a\n")
+            elif extension in (".jpg", ".jpeg"):
+                valid_signature = header.startswith(b"\xff\xd8\xff")
+            elif extension == ".doc":
+                valid_signature = header.startswith(
+                    b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+                )
+            elif extension in (".docx", ".xlsx"):
+                try:
+                    with zipfile.ZipFile(uploaded) as archive:
+                        names = set(archive.namelist())
+                    required_member = (
+                        "word/document.xml"
+                        if extension == ".docx"
+                        else "xl/workbook.xml"
+                    )
+                    valid_signature = required_member in names
+                except (zipfile.BadZipFile, OSError):
+                    valid_signature = False
+                finally:
+                    uploaded.seek(0)
+            elif extension in (".txt", ".csv"):
+                sample = uploaded.read(8192)
+                uploaded.seek(0)
+                valid_signature = b"\x00" not in sample
+
+            if not valid_signature:
+                return Response(
+                    {
+                        "error": (
+                            f"{uploaded.name} does not match its "
+                            "declared file type."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         message = ConversationMessage.objects.create(
             company_id=company_id,
             ticket=ticket,
@@ -1725,10 +1774,9 @@ class TicketConversationView(APIView):
                 message=message,
                 file=uploaded,
                 original_name=uploaded.name[:255],
-                content_type=getattr(
-                    uploaded,
-                    "content_type",
-                    "",
+                content_type=(
+                    mimetypes.guess_type(uploaded.name)[0]
+                    or "application/octet-stream"
                 )[:120],
                 size=uploaded.size,
             )
@@ -1802,6 +1850,57 @@ class TicketConversationView(APIView):
                 ),
             },
             status=status.HTTP_201_CREATED,
+        )
+
+
+class TicketAttachmentDownloadView(APIView):
+    """Stream ticket attachments only to authorized conversation participants."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, company_id, ticket_id, attachment_id):
+        ticket, is_customer, _staff = TicketConversationView().get_access(
+            request,
+            company_id,
+            ticket_id,
+        )
+        if ticket is None:
+            return Response(
+                {"error": "Attachment not found or you do not have access."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        attachment = ConversationAttachment.objects.select_related(
+            "message"
+        ).filter(
+            id=attachment_id,
+            company_id=company_id,
+            message__ticket=ticket,
+        ).first()
+
+        if attachment is None or (
+            is_customer and attachment.message.is_internal
+        ):
+            return Response(
+                {"error": "Attachment not found or you do not have access."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            file_handle = attachment.file.open("rb")
+        except (FileNotFoundError, OSError, ValueError):
+            return Response(
+                {"error": "The requested attachment is unavailable."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return FileResponse(
+            file_handle,
+            as_attachment=True,
+            filename=attachment.original_name,
+            content_type=(
+                attachment.content_type or "application/octet-stream"
+            ),
         )
 
 
