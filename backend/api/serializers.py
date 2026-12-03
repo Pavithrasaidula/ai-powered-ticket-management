@@ -18,6 +18,14 @@ class GoogleLoginSerializer(serializers.Serializer):
         required=True,
         trim_whitespace=True
     )
+    company_id = serializers.IntegerField(
+        required=False,
+        min_value=1,
+    )
+
+
+class CompanyJoinSerializer(serializers.Serializer):
+    company_id = serializers.IntegerField(min_value=1)
 
 
 class RegisterSerializer(serializers.ModelSerializer):
