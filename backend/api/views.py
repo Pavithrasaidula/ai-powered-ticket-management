@@ -165,6 +165,7 @@ def audit(
 class GoogleLoginView(APIView):
     permission_classes = [AllowAny]
 
+    @transaction.atomic
     def post(self, request):
         serializer = GoogleLoginSerializer(data=request.data)
 
@@ -248,6 +249,7 @@ class CompanyJoinView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request):
         serializer = CompanyJoinSerializer(data=request.data)
         if not serializer.is_valid():
@@ -2180,6 +2182,7 @@ class FAQView(APIView):
             for x in qs
         ])
 
+    @transaction.atomic
     def post(self, request, company_id):
         if not admin_required(request.user, company_id):
             return Response(
@@ -2533,6 +2536,7 @@ class SLAPolicyView(APIView):
             )
         )
 
+    @transaction.atomic
     def post(self, request, company_id):
         if not admin_required(request.user, company_id):
             return Response(
@@ -2708,6 +2712,7 @@ class NotificationListView(APIView):
 class TicketFeedbackView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, company_id, ticket_id):
         member = membership_for(request.user, company_id)
 
