@@ -2009,6 +2009,8 @@ class FAQView(APIView):
         qs = FAQArticle.objects.filter(
             company_id=company_id,
             is_published=True,
+            category__is_active=True,
+            category__company_id=company_id,
         ).select_related("category")
 
         return Response([
@@ -2017,6 +2019,7 @@ class FAQView(APIView):
                 "category": x.category.name,
                 "question": x.question,
                 "answer": x.answer,
+                "link": x.link,
             }
             for x in qs
         ])
@@ -2054,14 +2057,33 @@ class FAQView(APIView):
                 status=400,
             )
 
+        is_published = request.data.get("is_published", False)
+        if not isinstance(is_published, bool):
+            return Response(
+                {"is_published": ["Expected true or false."]},
+                status=400,
+            )
+
+        link = str(request.data.get("link", "")).strip()
+        if link:
+            from django.core.validators import URLValidator
+            from django.core.exceptions import ValidationError as DjangoValidationError
+
+            try:
+                URLValidator(schemes=["http", "https"])(link)
+            except DjangoValidationError:
+                return Response(
+                    {"link": ["Enter a valid HTTP or HTTPS URL."]},
+                    status=400,
+                )
+
         article = FAQArticle.objects.create(
             company_id=company_id,
             category=category,
             question=question,
             answer=answer,
-            is_published=bool(
-                request.data.get("is_published", False)
-            ),
+            link=link,
+            is_published=is_published,
             created_by=request.user,
         )
 
@@ -2305,42 +2327,60 @@ class SLAPolicyView(APIView):
                 status=403,
             )
 
-        try:
-            obj = SLAPolicy.objects.create(
-                company_id=company_id,
-                name=request.data["name"],
-                priority=request.data.get("priority", "medium"),
-                first_response_minutes=int(
-                    request.data.get("first_response_minutes", 240)
-                ),
-                resolution_minutes=int(
-                    request.data.get("resolution_minutes", 1440)
-                ),
-                is_active=bool(
-                    request.data.get("is_active", True)
-                ),
+        name = request.data.get("name")
+        priority = request.data.get("priority", "medium")
+        is_active = request.data.get("is_active", True)
+
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+            return Response(
+                {"name": ["Provide a name of at most 120 characters."]},
+                status=400,
             )
 
-        except (KeyError, TypeError, ValueError):
+        if priority not in {"low", "medium", "high", "urgent"}:
             return Response(
-                {
-                    "error": (
-                        "Provide name and valid positive SLA minute values."
-                    )
-                },
+                {"priority": ["Choose low, medium, high or urgent."]},
+                status=400,
+            )
+
+        if not isinstance(is_active, bool):
+            return Response(
+                {"is_active": ["Expected true or false."]},
+                status=400,
+            )
+
+        try:
+            first_response_minutes = int(
+                request.data.get("first_response_minutes", 240)
+            )
+            resolution_minutes = int(
+                request.data.get("resolution_minutes", 1440)
+            )
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "SLA minute values must be positive integers."},
                 status=400,
             )
 
         if (
-            obj.first_response_minutes <= 0
-            or obj.resolution_minutes <= 0
+            isinstance(request.data.get("first_response_minutes", 240), bool)
+            or isinstance(request.data.get("resolution_minutes", 1440), bool)
+            or first_response_minutes <= 0
+            or resolution_minutes <= 0
         ):
-            obj.delete()
-
             return Response(
-                {"error": "SLA minutes must be greater than zero."},
+                {"error": "SLA minute values must be positive integers."},
                 status=400,
             )
+
+        obj = SLAPolicy.objects.create(
+            company_id=company_id,
+            name=name.strip(),
+            priority=priority,
+            first_response_minutes=first_response_minutes,
+            resolution_minutes=resolution_minutes,
+            is_active=is_active,
+        )
 
         audit(
             company_id,
@@ -2414,7 +2454,18 @@ class NotificationListView(APIView):
                     status=400,
                 )
 
-            qs = qs.filter(id__in=ids)
+            if any(
+                isinstance(item, bool)
+                or not str(item).isdigit()
+                or int(item) <= 0
+                for item in ids
+            ):
+                return Response(
+                    {"ids": ["Every notification ID must be a positive integer."]},
+                    status=400,
+                )
+
+            qs = qs.filter(id__in=[int(item) for item in ids])
 
         updated = qs.update(
             is_read=True,
@@ -2459,8 +2510,15 @@ class TicketFeedbackView(APIView):
                 status=404,
             )
 
+        raw_rating = request.data.get("rating")
+        if isinstance(raw_rating, bool):
+            return Response(
+                {"rating": ["Provide an integer from 1 to 5."]},
+                status=400,
+            )
+
         try:
-            rating = int(request.data.get("rating"))
+            rating = int(raw_rating)
 
         except (TypeError, ValueError):
             return Response(
@@ -2645,6 +2703,7 @@ class CompanySettingsView(APIView):
             )
         })
 
+    @transaction.atomic
     def patch(self, request, company_id):
         if not admin_required(request.user, company_id):
             return Response(
