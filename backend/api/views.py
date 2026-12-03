@@ -765,7 +765,6 @@ class AdminAgentListView(APIView):
         return Response(data, status=status.HTTP_200_OK)
 
     @transaction.atomic
-    @transaction.atomic
     def post(self, request, company_id):
         company = Company.objects.filter(
             id=company_id,
@@ -1314,6 +1313,7 @@ class AdminTicketCategoryListView(APIView):
             status=status.HTTP_200_OK,
         )
 
+    @transaction.atomic
     def post(self, request, company_id):
         company = Company.objects.filter(
             id=company_id,
