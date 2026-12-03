@@ -51,7 +51,7 @@ class Command(BaseCommand):
 
                 if (
                     sla.first_responded_at is None
-                    and sla.first_response_due_at < now
+                    and sla.response_due_at < now
                     and sla.first_response_breached_at is None
                 ):
                     sla.first_response_breached_at = now
