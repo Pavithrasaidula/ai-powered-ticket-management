@@ -19,6 +19,7 @@ load_dotenv(BASE_DIR.parent / ".env", override=True)
 # =====================================================
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
 # =====================================================
 # DJANGO CORE SETTINGS
