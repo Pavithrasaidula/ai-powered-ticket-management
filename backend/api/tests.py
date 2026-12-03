@@ -3,6 +3,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, RequestFactory
 from types import SimpleNamespace
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.core.management import call_command
 from django.utils import timezone
@@ -229,6 +230,144 @@ class CompanyOnboardingAPITests(TestCase):
             company=company
         )
         self.assertEqual(membership.role.slug, "customer")
+
+    def test_authenticated_user_can_join_company_as_customer(self):
+        admin = User.objects.create_user(
+            username="join-admin",
+            email="join-admin@example.test",
+            password="Strong-test-pass-123",
+        )
+        company = create_company_with_admin(
+            name="Joinable Company",
+            slug="joinable-company",
+            admin_user=admin,
+        )
+        user = User.objects.create_user(
+            username="joining-customer",
+            email="joining-customer@example.test",
+            password="Strong-test-pass-123",
+        )
+        self.client.force_authenticate(user=user)
+
+        response = self.client.post(
+            "/api/auth/join-company/",
+            {"company_id": company.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        membership = CompanyMembership.objects.get(
+            user=user,
+            company=company,
+        )
+        self.assertEqual(membership.role.slug, "customer")
+        self.assertTrue(
+            Customer.objects.filter(
+                company=company,
+                email=user.email,
+            ).exists()
+        )
+
+        repeated = self.client.post(
+            "/api/auth/join-company/",
+            {"company_id": company.id},
+            format="json",
+        )
+        self.assertEqual(repeated.status_code, 200)
+
+    def test_company_join_does_not_downgrade_existing_agent(self):
+        admin = User.objects.create_user(
+            username="role-admin",
+            email="role-admin@example.test",
+            password="Strong-test-pass-123",
+        )
+        company = create_company_with_admin(
+            name="Role Protected Company",
+            slug="role-protected-company",
+            admin_user=admin,
+        )
+        agent = User.objects.create_user(
+            username="existing-agent",
+            email="existing-agent@example.test",
+            password="Strong-test-pass-123",
+        )
+        agent_role = Role.objects.get(company=company, slug="agent")
+        CompanyMembership.objects.create(
+            user=agent,
+            company=company,
+            role=agent_role,
+        )
+        self.client.force_authenticate(user=agent)
+
+        response = self.client.post(
+            "/api/auth/join-company/",
+            {"company_id": company.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            CompanyMembership.objects.get(
+                user=agent,
+                company=company,
+            ).role.slug,
+            "agent",
+        )
+
+    def test_inactive_user_cannot_log_in(self):
+        user = User.objects.create_user(
+            username="inactive-user",
+            email="inactive-user@example.test",
+            password="Strong-test-pass-123",
+            is_active=False,
+        )
+        response = self.client.post(
+            "/api/auth/login/",
+            {
+                "email": user.email,
+                "password": "Strong-test-pass-123",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 401)
+
+    @patch("api.views.authenticate_google_user")
+    def test_google_login_can_join_selected_company(self, authenticate):
+        admin = User.objects.create_user(
+            username="google-company-admin",
+            email="google-company-admin@example.test",
+            password="Strong-test-pass-123",
+        )
+        company = create_company_with_admin(
+            name="Google Join Company",
+            slug="google-join-company",
+            admin_user=admin,
+        )
+        google_user = User.objects.create_user(
+            username="google-customer",
+            email="google-customer@example.test",
+        )
+        authenticate.return_value = (google_user, True)
+
+        response = self.client.post(
+            "/api/auth/google/",
+            {
+                "id_token": "test-google-id-token",
+                "company_id": company.id,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["requires_company_selection"])
+        self.assertEqual(
+            response.data["selected_company"]["id"],
+            company.id,
+        )
+        self.assertEqual(
+            CompanyMembership.objects.get(
+                user=google_user,
+                company=company,
+            ).role.slug,
+            "customer",
+        )
 
     def test_company_registration_rejects_duplicate_slug(self):
         admin = User.objects.create_user(
