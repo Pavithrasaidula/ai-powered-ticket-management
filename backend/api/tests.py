@@ -1155,6 +1155,7 @@ class LiveChatAPITests(TestCase):
         self.assertEqual(customer_message.status_code, 201)
         message_id = customer_message.data["data"]["id"]
 
+        self.client.force_authenticate(user=self.agent)
         agent_messages = self.client.get(session_url + "messages/")
         self.assertEqual(agent_messages.status_code, 200)
         self.assertTrue(agent_messages.data[0]["is_read"])
