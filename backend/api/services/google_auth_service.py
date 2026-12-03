@@ -45,6 +45,8 @@ def authenticate_google_user(token):
     ).first()
 
     if social_account:
+        if not social_account.user.is_active:
+            raise GoogleAuthError("This account has been disabled.")
         return social_account.user, False
 
     existing_user = User.objects.filter(email__iexact=email).first()
