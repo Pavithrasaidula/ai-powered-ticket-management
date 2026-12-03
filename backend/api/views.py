@@ -61,6 +61,7 @@ from api.serializers import (
     RegisterSerializer,
     LoginSerializer,
     GoogleLoginSerializer,
+    CompanyJoinSerializer,
     ComplaintSerializer,
     CustomerSerializer,
     AgentCreateSerializer,
@@ -85,7 +86,10 @@ from api.permissions import (
 # SERVICE IMPORTS
 # =====================================================
 
-from api.services.authorization_service import create_company_with_admin
+from api.services.authorization_service import (
+    create_company_with_admin,
+    join_company_as_customer,
+)
 
 from api.services.ticket_service import (
     accept_complaint_and_create_ticket,
@@ -173,11 +177,46 @@ class GoogleLoginView(APIView):
 
         try:
             user, created = authenticate_google_user(google_token)
+            selected_membership = None
+            company_id = serializer.validated_data.get("company_id")
+
+            if company_id is not None:
+                selected_membership, _membership_created = (
+                    join_company_as_customer(
+                        user=user,
+                        company_id=company_id,
+                    )
+                )
+
+            memberships = list(
+                CompanyMembership.objects.filter(
+                    user=user,
+                    is_active=True,
+                    company__is_active=True,
+                ).select_related("company", "role")
+            )
             refresh = RefreshToken.for_user(user)
 
             return Response({
                 "message": "Google login successful",
                 "user_created": created,
+                "requires_company_selection": not bool(memberships),
+                "selected_company": (
+                    {
+                        "id": selected_membership.company_id,
+                        "name": selected_membership.company.name,
+                        "role": selected_membership.role.slug,
+                    }
+                    if selected_membership else None
+                ),
+                "companies": [
+                    {
+                        "id": item.company_id,
+                        "name": item.company.name,
+                        "role": item.role.slug,
+                    }
+                    for item in memberships
+                ],
                 "user": {
                     "id": user.id,
                     "username": user.username,
@@ -196,6 +235,54 @@ class GoogleLoginView(APIView):
                 {"error": str(error)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        except ValidationError as error:
+            return Response(
+                {"error": error.detail},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class CompanyJoinView(APIView):
+    """Allow an authenticated account to join an active company as a customer."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = CompanyJoinSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(
+                serializer.errors,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            membership, created = join_company_as_customer(
+                user=request.user,
+                company_id=serializer.validated_data["company_id"],
+            )
+        except ValidationError as error:
+            return Response(
+                {"error": error.detail},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            {
+                "message": (
+                    "Joined company successfully."
+                    if created else "You are already a customer of this company."
+                ),
+                "company": {
+                    "id": membership.company_id,
+                    "name": membership.company.name,
+                    "role": membership.role.slug,
+                },
+            },
+            status=(
+                status.HTTP_201_CREATED
+                if created else status.HTTP_200_OK
+            ),
+        )
 
 
 # =====================================================
@@ -372,6 +459,7 @@ class LoginView(APIView):
 
         user = User.objects.filter(
             email__iexact=email,
+            is_active=True,
         ).first()
 
         if user is None or not user.check_password(password):
