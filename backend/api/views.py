@@ -2337,7 +2337,7 @@ class SLAPolicyView(APIView):
                 status=400,
             )
 
-        if priority not in {"low", "medium", "high", "urgent"}:
+        if not isinstance(priority, str) or priority not in {"low", "medium", "high", "urgent"}:
             return Response(
                 {"priority": ["Choose low, medium, high or urgent."]},
                 status=400,
@@ -2349,25 +2349,27 @@ class SLAPolicyView(APIView):
                 status=400,
             )
 
+        raw_first_response = request.data.get("first_response_minutes", 240)
+        raw_resolution = request.data.get("resolution_minutes", 1440)
+
         try:
-            first_response_minutes = int(
-                request.data.get("first_response_minutes", 240)
-            )
-            resolution_minutes = int(
-                request.data.get("resolution_minutes", 1440)
-            )
+            if (
+                isinstance(raw_first_response, bool)
+                or isinstance(raw_resolution, bool)
+                or not str(raw_first_response).isdigit()
+                or not str(raw_resolution).isdigit()
+            ):
+                raise ValueError
+
+            first_response_minutes = int(raw_first_response)
+            resolution_minutes = int(raw_resolution)
         except (TypeError, ValueError):
             return Response(
                 {"error": "SLA minute values must be positive integers."},
                 status=400,
             )
 
-        if (
-            isinstance(request.data.get("first_response_minutes", 240), bool)
-            or isinstance(request.data.get("resolution_minutes", 1440), bool)
-            or first_response_minutes <= 0
-            or resolution_minutes <= 0
-        ):
+        if first_response_minutes <= 0 or resolution_minutes <= 0:
             return Response(
                 {"error": "SLA minute values must be positive integers."},
                 status=400,
