@@ -267,6 +267,16 @@ class CompanyJoinView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        audit(
+            membership.company_id,
+            request.user,
+            "company.customer_joined",
+            "CompanyMembership",
+            membership.id,
+            {"role": membership.role.slug},
+            request,
+        )
+
         return Response(
             {
                 "message": (
@@ -500,6 +510,7 @@ class LoginView(APIView):
 class CustomerComplaintCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, company_id):
         membership = CompanyMembership.objects.filter(
             user=request.user,
@@ -754,6 +765,7 @@ class AdminAgentListView(APIView):
         return Response(data, status=status.HTTP_200_OK)
 
     @transaction.atomic
+    @transaction.atomic
     def post(self, request, company_id):
         company = Company.objects.filter(
             id=company_id,
@@ -872,6 +884,7 @@ class AdminAgentDetailView(APIView):
             partial=False,
         )
 
+    @transaction.atomic
     def patch(self, request, company_id, agent_id):
         if "is_active" in request.data:
             membership = self.get_agent(company_id, agent_id)
@@ -919,6 +932,7 @@ class AdminAgentDetailView(APIView):
             partial=True,
         )
 
+    @transaction.atomic
     def update_agent(self, request, company_id, agent_id, partial):
         membership = self.get_agent(company_id, agent_id)
 
@@ -994,6 +1008,7 @@ class AdminCustomerListView(APIView):
             status=status.HTTP_200_OK,
         )
 
+    @transaction.atomic
     def post(self, request, company_id):
         if not Company.objects.filter(
             id=company_id,
@@ -1078,6 +1093,7 @@ class AdminCustomerDetailView(APIView):
             partial=True,
         )
 
+    @transaction.atomic
     def update_customer(self, request, company_id, customer_id, partial):
         customer = self.get_customer(company_id, customer_id)
 
@@ -1384,6 +1400,7 @@ class AdminTicketCategoryDetailView(APIView):
             partial=True,
         )
 
+    @transaction.atomic
     def update_category(self, request, company_id, category_id, partial):
         category = self.get_category(company_id, category_id)
 
