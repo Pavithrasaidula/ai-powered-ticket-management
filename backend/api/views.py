@@ -1604,9 +1604,13 @@ class TicketConversationView(APIView):
 
         # Opening the conversation is the read action. Store a receipt for
         # this exact reader; do not overwrite a global message timestamp.
-        for incoming_message in messages.exclude(sender=request.user):
+        incoming_message_ids = messages.exclude(
+            sender=request.user
+        ).values_list("id", flat=True)
+
+        for message_id in incoming_message_ids:
             MessageReadReceipt.objects.get_or_create(
-                message=incoming_message,
+                message_id=message_id,
                 reader=request.user,
             )
 
