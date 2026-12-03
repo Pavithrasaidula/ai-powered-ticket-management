@@ -639,6 +639,8 @@ from api.models import (
     MessageReadReceipt,
     TicketSLA,
     TicketFeedback,
+    LiveChatSession,
+    LiveChatMessageReadReceipt,
 )
 
 
@@ -1052,3 +1054,142 @@ class ConversationAndFeedbackTests(TestCase):
             TicketFeedback.objects.filter(ticket=self.ticket).count(),
             1
         )
+
+
+class LiveChatAPITests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="livechat-admin",
+            email="livechat-admin@example.test",
+            password="Strong-test-pass-123",
+        )
+        self.agent = User.objects.create_user(
+            username="livechat-agent",
+            email="livechat-agent@example.test",
+            password="Strong-test-pass-123",
+        )
+        self.customer = User.objects.create_user(
+            username="livechat-customer",
+            email="livechat-customer@example.test",
+            password="Strong-test-pass-123",
+        )
+        self.company = create_company_with_admin(
+            name="Live Chat Test Co",
+            slug="live-chat-test-co",
+            admin_user=self.admin,
+        )
+        CompanyMembership.objects.create(
+            user=self.agent,
+            company=self.company,
+            role=Role.objects.get(company=self.company, slug="agent"),
+        )
+        CompanyMembership.objects.create(
+            user=self.customer,
+            company=self.company,
+            role=Role.objects.get(company=self.company, slug="customer"),
+        )
+        self.client = APIClient()
+        self.base = f"/api/companies/{self.company.id}/live-chat/"
+
+    def test_customer_agent_live_chat_flow_and_read_receipts(self):
+        self.client.force_authenticate(user=self.customer)
+        started = self.client.post(
+            self.base,
+            {"subject": "Need help with my account"},
+            format="json",
+        )
+        self.assertEqual(started.status_code, 201)
+        session_id = started.data["session"]["id"]
+        session_url = self.base + f"{session_id}/"
+
+        duplicate = self.client.post(
+            self.base,
+            {"subject": "Another chat"},
+            format="json",
+        )
+        self.assertEqual(duplicate.status_code, 409)
+
+        self.client.force_authenticate(user=self.agent)
+        waiting = self.client.get(self.base)
+        self.assertEqual(waiting.status_code, 200)
+        self.assertEqual(waiting.data[0]["id"], session_id)
+
+        accepted = self.client.patch(
+            session_url + "accept/",
+            {},
+            format="json",
+        )
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(accepted.data["session"]["status"], "active")
+
+        customer_message = self.client.post(
+            session_url + "messages/",
+            {"message": "I cannot sign in."},
+            format="json",
+        )
+        self.assertEqual(customer_message.status_code, 201)
+        message_id = customer_message.data["data"]["id"]
+
+        agent_messages = self.client.get(session_url + "messages/")
+        self.assertEqual(agent_messages.status_code, 200)
+        self.assertTrue(agent_messages.data[0]["is_read"])
+        self.assertTrue(
+            LiveChatMessageReadReceipt.objects.filter(
+                message_id=message_id,
+                reader=self.agent,
+            ).exists()
+        )
+
+        self.client.force_authenticate(user=self.customer)
+        sender_messages = self.client.get(session_url + "messages/")
+        self.assertTrue(sender_messages.data[0]["is_read"])
+
+        agent_reply = self.client.post(
+            session_url + "messages/",
+            {"message": "I can help you with that."},
+            format="json",
+        )
+        self.assertEqual(agent_reply.status_code, 201)
+
+        customer_messages = self.client.get(session_url + "messages/")
+        self.assertTrue(customer_messages.data[1]["is_read"])
+
+        self.client.force_authenticate(user=self.agent)
+        agent_refresh = self.client.get(session_url + "messages/")
+        self.assertTrue(agent_refresh.data[1]["is_read"])
+
+        ended = self.client.patch(
+            session_url + "end/",
+            {},
+            format="json",
+        )
+        self.assertEqual(ended.status_code, 200)
+        self.assertEqual(ended.data["session"]["status"], "ended")
+
+        after_end = self.client.post(
+            session_url + "messages/",
+            {"message": "This should fail"},
+            format="json",
+        )
+        self.assertEqual(after_end.status_code, 409)
+
+    def test_live_chat_is_isolated_from_other_companies(self):
+        self.client.force_authenticate(user=self.customer)
+        started = self.client.post(
+            self.base,
+            {"subject": "Private chat"},
+            format="json",
+        )
+        session_id = started.data["session"]["id"]
+
+        outsider = User.objects.create_user(
+            username="livechat-outsider",
+            email="livechat-outsider@example.test",
+            password="Strong-test-pass-123",
+        )
+        self.client.force_authenticate(user=outsider)
+        response = self.client.get(
+            self.base + f"{session_id}/messages/"
+        )
+        self.assertEqual(response.status_code, 404)
+
