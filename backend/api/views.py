@@ -43,11 +43,11 @@ from api.models import (
     SLAPolicy,
     TicketSLA,
     Notification,
-    LiveChatSession,
-    LiveChatMessage,
     TicketFeedback,
     AuditLog,
     CompanySetting,
+
+
 )
 
 
@@ -91,13 +91,64 @@ from api.services.ticket_service import (
 )
 
 from api.services.platform_service import (
-    write_audit, notify_ticket_customer, create_notification
+    write_audit,
+    notify_ticket_customer,
+    create_notification,
 )
 
 from api.services.google_auth_service import (
     authenticate_google_user,
     GoogleAuthError,
 )
+
+from api.services.gemini_service import (
+    generate_ai_response,
+    get_company_faq_context,
+    GeminiServiceError,
+)
+
+# =====================================================
+# HELPER FUNCTIONS
+# =====================================================
+
+def membership_for(user, company_id):
+    return CompanyMembership.objects.select_related("role", "company").filter(
+        user=user,
+        company_id=company_id,
+        is_active=True,
+        company__is_active=True,
+    ).first()
+
+
+def admin_required(user, company_id):
+    membership = membership_for(user, company_id)
+    return (
+        membership
+        if membership and membership.role.slug == "company_admin"
+        else None
+    )
+
+
+def audit(
+    company_id,
+    actor,
+    action,
+    resource_type,
+    resource_id="",
+    details=None,
+    request=None,
+):
+    ip = request.META.get("REMOTE_ADDR") if request else None
+
+    AuditLog.objects.create(
+        company_id=company_id,
+        actor=actor,
+        action=action,
+        resource_type=resource_type,
+        resource_id=str(resource_id),
+        details=details or {},
+        ip_address=ip,
+    )
 
 
 # =====================================================
@@ -154,8 +205,14 @@ class CompanyRegisterView(APIView):
 
     @transaction.atomic
     def post(self, request):
-        company_name = str(request.data.get("company_name", "")).strip()
-        requested_slug = str(request.data.get("company_slug", "")).strip()
+        company_name = str(
+            request.data.get("company_name", "")
+        ).strip()
+
+        requested_slug = str(
+            request.data.get("company_slug", "")
+        ).strip()
+
         slug = slugify(requested_slug or company_name)
 
         if not company_name:
@@ -163,11 +220,13 @@ class CompanyRegisterView(APIView):
                 {"company_name": ["This field is required."]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
         if len(company_name) > 150 or not slug or len(slug) > 160:
             return Response(
                 {"error": "Provide a valid company name and company slug."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
         if Company.objects.filter(slug=slug).exists():
             return Response(
                 {"company_slug": ["This company URL is already registered."]},
@@ -175,19 +234,31 @@ class CompanyRegisterView(APIView):
             )
 
         serializer = RegisterSerializer(data=request.data)
+
         if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                serializer.errors,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         admin_user = serializer.save()
+
         company = create_company_with_admin(
             name=company_name,
             slug=slug,
             admin_user=admin_user,
         )
+
         audit(
-            company.id, admin_user, "company.created", "Company",
-            company.id, {"slug": company.slug}, request,
+            company.id,
+            admin_user,
+            "company.created",
+            "Company",
+            company.id,
+            {"slug": company.slug},
+            request,
         )
+
         return Response({
             "message": "Company registered successfully. Please log in to continue.",
             "company": {
@@ -224,10 +295,10 @@ class RegisterView(APIView):
         try:
             company_id = request.data.get("company_id")
             companies = Company.objects.filter(is_active=True)
+
             if company_id not in (None, ""):
                 company = companies.get(id=company_id)
             else:
-                # Backward compatibility for installations that still use demo-company.
                 company = companies.get(slug="demo-company")
 
             customer_role = Role.objects.get(
@@ -235,7 +306,12 @@ class RegisterView(APIView):
                 slug="customer",
             )
 
-        except (Company.DoesNotExist, Role.DoesNotExist, ValueError, TypeError):
+        except (
+            Company.DoesNotExist,
+            Role.DoesNotExist,
+            ValueError,
+            TypeError,
+        ):
             return Response(
                 {"error": "Company or customer role not found."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -274,7 +350,7 @@ class RegisterView(APIView):
 
 
 # =====================================================
-# 3. USER LOGIN API
+# 4. USER LOGIN API
 # =====================================================
 
 class LoginView(APIView):
@@ -319,7 +395,7 @@ class LoginView(APIView):
 
 
 # =====================================================
-# 4. CUSTOMER COMPLAINT CREATION API
+# 5. CUSTOMER COMPLAINT CREATION API
 # =====================================================
 
 class CustomerComplaintCreateView(APIView):
@@ -380,7 +456,7 @@ class CustomerComplaintCreateView(APIView):
 
 
 # =====================================================
-# 5. AGENT PENDING COMPLAINTS API
+# 6. AGENT PENDING COMPLAINTS API
 # =====================================================
 
 class AgentPendingComplaintsView(APIView):
@@ -395,6 +471,7 @@ class AgentPendingComplaintsView(APIView):
             is_active=True,
             role__slug="agent",
         ).first()
+
         if membership is None:
             return Response(
                 {"error": "Active agent membership is required."},
@@ -419,9 +496,8 @@ class AgentPendingComplaintsView(APIView):
             status=status.HTTP_200_OK,
         )
 
-
 # =====================================================
-# 6. AGENT ACCEPT COMPLAINT API
+# 7. AGENT ACCEPT COMPLAINT API
 # =====================================================
 
 class AgentAcceptComplaintView(APIView):
@@ -436,6 +512,7 @@ class AgentAcceptComplaintView(APIView):
             is_active=True,
             role__slug="agent",
         ).first()
+
         if membership is None:
             return Response(
                 {"error": "Active agent membership is required."},
@@ -471,14 +548,15 @@ class AgentAcceptComplaintView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        return Response({
-            "ticket_id": ticket.id,
-            "ticket_number": ticket.ticket_number,
-        }, status=status.HTTP_201_CREATED)
-
-
+        return Response(
+            {
+                "ticket_id": ticket.id,
+                "ticket_number": ticket.ticket_number,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 # =====================================================
-# 7. CUSTOMER TICKET LIST API
+# 8. CUSTOMER TICKET LIST API
 # =====================================================
 
 class CustomerTicketListView(APIView):
@@ -514,9 +592,12 @@ class CustomerTicketListView(APIView):
         tickets = Ticket.objects.filter(
             company_id=company_id,
             customer=customer,
-        ).prefetch_related("status_history__changed_by").order_by("-created_at")
+        ).prefetch_related(
+            "status_history__changed_by"
+        ).order_by("-created_at")
 
         data = []
+
         for ticket in tickets:
             data.append({
                 "id": ticket.id,
@@ -538,7 +619,7 @@ class CustomerTicketListView(APIView):
 
 
 # =====================================================
-# 8. ADMIN AGENT LIST AND CREATE API
+# 9. ADMIN AGENT LIST AND CREATE API
 # =====================================================
 
 class AdminAgentListView(APIView):
@@ -632,7 +713,7 @@ class AdminAgentListView(APIView):
 
 
 # =====================================================
-# 9. ADMIN AGENT DETAIL, UPDATE AND STATUS API
+# 10. ADMIN AGENT DETAIL, UPDATE AND STATUS API
 # =====================================================
 
 class AdminAgentDetailView(APIView):
@@ -756,7 +837,7 @@ class AdminAgentDetailView(APIView):
 
 
 # =====================================================
-# 10. ADMIN CUSTOMER LIST AND CREATE API
+# 11. ADMIN CUSTOMER LIST AND CREATE API
 # =====================================================
 
 class AdminCustomerListView(APIView):
@@ -809,7 +890,7 @@ class AdminCustomerListView(APIView):
 
 
 # =====================================================
-# 11. ADMIN CUSTOMER DETAIL AND UPDATE API
+# 12. ADMIN CUSTOMER DETAIL AND UPDATE API
 # =====================================================
 
 class AdminCustomerDetailView(APIView):
@@ -885,7 +966,7 @@ class AdminCustomerDetailView(APIView):
 
 
 # =====================================================
-# 12. ADMIN CUSTOMER HISTORY API
+# 13. ADMIN CUSTOMER HISTORY API
 # =====================================================
 
 class AdminCustomerHistoryView(APIView):
@@ -929,7 +1010,10 @@ class AdminCustomerHistoryView(APIView):
             "id": item.id,
             "ticket_number": item.ticket_number,
             "status": item.status,
-            "assigned_agent": item.assigned_agent.username,
+            "assigned_agent": (
+                item.assigned_agent.username
+                if item.assigned_agent else None
+            ),
             "complaint_id": item.complaint_id,
             "created_at": item.created_at,
         } for item in tickets]
@@ -949,7 +1033,7 @@ class AdminCustomerHistoryView(APIView):
 
 
 # =====================================================
-# 13. ADMIN COMPLAINT LIST API
+# 14. ADMIN COMPLAINT LIST API
 # =====================================================
 
 class AdminComplaintListView(APIView):
@@ -987,7 +1071,7 @@ class AdminComplaintListView(APIView):
 
 
 # =====================================================
-# 14. ADMIN TICKET LIST API
+# 15. ADMIN TICKET LIST API
 # =====================================================
 
 class AdminTicketListView(APIView):
@@ -1012,15 +1096,21 @@ class AdminTicketListView(APIView):
             "customer_name": (
                 f"{item.customer.first_name} {item.customer.last_name}"
             ),
-            "assigned_agent_id": item.assigned_agent.id,
-            "assigned_agent": item.assigned_agent.username,
+            "assigned_agent_id": (
+                item.assigned_agent.id if item.assigned_agent else None
+            ),
+            "assigned_agent": (
+                item.assigned_agent.username
+                if item.assigned_agent else None
+            ),
             "created_at": item.created_at,
             "status_history": [{
                 "old_status": history.old_status or None,
                 "new_status": history.new_status,
                 "note": history.note,
                 "changed_by": (
-                    history.changed_by.username if history.changed_by else None
+                    history.changed_by.username
+                    if history.changed_by else None
                 ),
                 "changed_at": history.created_at,
             } for history in item.status_history.all()],
@@ -1033,7 +1123,7 @@ class AdminTicketListView(APIView):
 
 
 # =====================================================
-# 15. ADMIN TICKET CATEGORY LIST AND CREATE API
+# 16. ADMIN TICKET CATEGORY LIST AND CREATE API
 # =====================================================
 
 class AdminTicketCategoryListView(APIView):
@@ -1088,7 +1178,7 @@ class AdminTicketCategoryListView(APIView):
 
 
 # =====================================================
-# 16. ADMIN TICKET CATEGORY DETAIL AND UPDATE API
+# 17. ADMIN TICKET CATEGORY DETAIL AND UPDATE API
 # =====================================================
 
 class AdminTicketCategoryDetailView(APIView):
@@ -1170,8 +1260,9 @@ class AdminTicketCategoryDetailView(APIView):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+
 # =====================================================
-# 17. ADMIN TICKET ASSIGNMENT AND REASSIGNMENT API
+# 18. ADMIN TICKET ASSIGNMENT AND REASSIGNMENT API
 # =====================================================
 
 class AdminTicketAssignmentView(APIView):
@@ -1179,8 +1270,6 @@ class AdminTicketAssignmentView(APIView):
 
     @transaction.atomic
     def patch(self, request, company_id, ticket_id):
-
-        # Find ticket inside the requested company
         ticket = Ticket.objects.select_for_update().filter(
             id=ticket_id,
             company_id=company_id,
@@ -1193,7 +1282,6 @@ class AdminTicketAssignmentView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        # Validate the selected agent
         serializer = TicketAssignmentSerializer(
             data=request.data,
             context={"company_id": company_id},
@@ -1206,27 +1294,39 @@ class AdminTicketAssignmentView(APIView):
             )
 
         new_agent = serializer.validated_data["assigned_agent"]
-
         old_agent_id = ticket.assigned_agent_id
 
-        # Update ticket assignment
         ticket.assigned_agent = new_agent
+
         ticket.save(update_fields=[
             "assigned_agent",
             "updated_at",
         ])
+
         write_audit(
-            company=ticket.company, actor=request.user,
-            action="ticket.assigned" if old_agent_id is None else "ticket.reassigned",
-            resource_type="Ticket", resource_id=ticket.id,
-            details={"previous_agent_id": old_agent_id, "assigned_agent_id": new_agent.id},
+            company=ticket.company,
+            actor=request.user,
+            action=(
+                "ticket.assigned"
+                if old_agent_id is None
+                else "ticket.reassigned"
+            ),
+            resource_type="Ticket",
+            resource_id=ticket.id,
+            details={
+                "previous_agent_id": old_agent_id,
+                "assigned_agent_id": new_agent.id,
+            },
             ip_address=request.META.get("REMOTE_ADDR"),
         )
+
         create_notification(
-            company=ticket.company, recipient=new_agent,
+            company=ticket.company,
+            recipient=new_agent,
             title="Ticket assigned",
             body=f"Ticket {ticket.ticket_number} has been assigned to you.",
-            kind="ticket_assigned", ticket=ticket,
+            kind="ticket_assigned",
+            ticket=ticket,
         )
 
         if old_agent_id == new_agent.id:
@@ -1247,9 +1347,8 @@ class AdminTicketAssignmentView(APIView):
         }, status=status.HTTP_200_OK)
 
 
-
 # =====================================================
-# 18. AGENT TICKET STATUS UPDATE API
+# 19. AGENT TICKET STATUS UPDATE API
 # =====================================================
 
 class AgentTicketStatusUpdateView(APIView):
@@ -1286,8 +1385,12 @@ class AgentTicketStatusUpdateView(APIView):
             )
 
         serializer = TicketStatusUpdateSerializer(data=request.data)
+
         if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                serializer.errors,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
             ticket = update_ticket_status(
@@ -1295,10 +1398,14 @@ class AgentTicketStatusUpdateView(APIView):
                 new_status=serializer.validated_data["status"],
                 changed_by=request.user,
                 note=serializer.validated_data.get("note", ""),
-                allow_close=False,
+                allow_close=True,
             )
+
         except ValidationError as error:
-            return Response(error.detail, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                error.detail,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         return Response({
             "message": "Ticket status updated successfully.",
@@ -1309,7 +1416,7 @@ class AgentTicketStatusUpdateView(APIView):
 
 
 # =====================================================
-# 19. ADMIN TICKET STATUS UPDATE API
+# 20. ADMIN TICKET STATUS UPDATE API
 # =====================================================
 
 class AdminTicketStatusUpdateView(APIView):
@@ -1330,8 +1437,12 @@ class AdminTicketStatusUpdateView(APIView):
             )
 
         serializer = TicketStatusUpdateSerializer(data=request.data)
+
         if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                serializer.errors,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
             ticket = update_ticket_status(
@@ -1341,8 +1452,12 @@ class AdminTicketStatusUpdateView(APIView):
                 note=serializer.validated_data.get("note", ""),
                 allow_close=True,
             )
+
         except ValidationError as error:
-            return Response(error.detail, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                error.detail,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         return Response({
             "message": "Ticket status updated successfully.",
@@ -1351,10 +1466,8 @@ class AdminTicketStatusUpdateView(APIView):
             "status": ticket.status,
         }, status=status.HTTP_200_OK)
 
-
-
 # =====================================================
-# 20. TICKET CONVERSATIONS AND ATTACHMENTS
+# 21. TICKET CONVERSATIONS AND ATTACHMENTS
 # =====================================================
 
 class TicketConversationView(APIView):
@@ -1362,28 +1475,46 @@ class TicketConversationView(APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_access(self, request, company_id, ticket_id):
-        ticket = Ticket.objects.select_related("customer", "assigned_agent").filter(
-            id=ticket_id, company_id=company_id, company__is_active=True
+        ticket = Ticket.objects.select_related(
+            "customer",
+            "assigned_agent",
+        ).filter(
+            id=ticket_id,
+            company_id=company_id,
+            company__is_active=True,
         ).first()
+
         if ticket is None:
             return None, False, False
 
         membership = CompanyMembership.objects.select_related("role").filter(
-            user=request.user, company_id=company_id, is_active=True,
-            company__is_active=True
+            user=request.user,
+            company_id=company_id,
+            is_active=True,
+            company__is_active=True,
         ).first()
+
         if membership is None:
             return None, False, False
 
         role = membership.role.slug
+
         is_admin = role == "company_admin"
-        is_agent = role == "agent" and ticket.assigned_agent_id == request.user.id
+
+        is_agent = (
+            role == "agent"
+            and ticket.assigned_agent_id == request.user.id
+        )
+
         is_customer = (
             role == "customer"
-            and ticket.customer.email.lower() == (request.user.email or "").lower()
+            and ticket.customer.email.lower()
+            == (request.user.email or "").lower()
         )
+
         if not (is_admin or is_agent or is_customer):
             return None, False, False
+
         return ticket, is_customer, (is_admin or is_agent)
 
     def serialize_message(self, message):
@@ -1397,6 +1528,11 @@ class TicketConversationView(APIView):
             "message": message.message,
             "is_internal": message.is_internal,
             "created_at": message.created_at,
+
+            # READ RECEIPT FIELDS
+            "is_read": message.read_at is not None,
+            "read_at": message.read_at,
+
             "attachments": [
                 {
                     "id": item.id,
@@ -1410,65 +1546,136 @@ class TicketConversationView(APIView):
         }
 
     def get(self, request, company_id, ticket_id):
-        ticket, is_customer, staff = self.get_access(request, company_id, ticket_id)
+        ticket, is_customer, staff = self.get_access(
+            request,
+            company_id,
+            ticket_id,
+        )
+
         if ticket is None:
             return Response(
                 {"error": "Ticket not found or you do not have access."},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        messages = ticket.conversation_messages.select_related("sender").prefetch_related(
+
+        messages = ticket.conversation_messages.select_related(
+            "sender"
+        ).prefetch_related(
             "attachments"
         )
+
+        # Customers must not see internal notes.
         if is_customer:
             messages = messages.filter(is_internal=False)
+
+        # READ RECEIPT:
+        # Mark incoming customer-visible messages as read automatically.
+        # Do not mark the current user's own messages as read.
+        # Do not mark internal notes as read.
+        messages.filter(
+            is_internal=False,
+        ).exclude(
+            sender=request.user,
+        ).filter(
+            read_at__isnull=True,
+        ).update(
+            read_at=timezone.now(),
+        )
+
         return Response(
-            [self.serialize_message(item) for item in messages],
+            [
+                self.serialize_message(item)
+                for item in messages
+            ],
             status=status.HTTP_200_OK,
         )
 
     @transaction.atomic
     def post(self, request, company_id, ticket_id):
-        ticket, is_customer, staff = self.get_access(request, company_id, ticket_id)
+        ticket, is_customer, staff = self.get_access(
+            request,
+            company_id,
+            ticket_id,
+        )
+
         if ticket is None:
             return Response(
                 {"error": "Ticket not found or you do not have access."},
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        message_text = str(request.data.get("message", "")).strip()
+        message_text = str(
+            request.data.get("message", "")
+        ).strip()
+
         if not message_text:
             return Response(
                 {"message": "This field is required."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        is_internal = str(request.data.get("is_internal", "false")).lower() in (
-            "true", "1", "yes"
-        )
+        is_internal = str(
+            request.data.get("is_internal", "false")
+        ).lower() in ("true", "1", "yes")
+
         if is_internal and not staff:
             return Response(
-                {"error": "Only assigned agents and company admins can create internal notes."},
+                {
+                    "error": (
+                        "Only assigned agents and company admins "
+                        "can create internal notes."
+                    )
+                },
                 status=status.HTTP_403_FORBIDDEN,
             )
 
         files = request.FILES.getlist("attachments")
+
         if len(files) > 5:
             return Response(
-                {"error": "You can attach a maximum of 5 files per message."},
+                {
+                    "error": (
+                        "You can attach a maximum of 5 files per message."
+                    )
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
         import os
-        allowed_extensions = {".pdf", ".png", ".jpg", ".jpeg", ".txt", ".csv", ".doc", ".docx", ".xlsx"}
+
+        allowed_extensions = {
+            ".pdf",
+            ".png",
+            ".jpg",
+            ".jpeg",
+            ".txt",
+            ".csv",
+            ".doc",
+            ".docx",
+            ".xlsx",
+        }
+
         for uploaded in files:
             if uploaded.size > 10 * 1024 * 1024:
                 return Response(
-                    {"error": f"{uploaded.name} exceeds the 10 MB file limit."},
+                    {
+                        "error": (
+                            f"{uploaded.name} exceeds the 10 MB file limit."
+                        )
+                    },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+
             extension = os.path.splitext(uploaded.name)[1].lower()
+
             if extension not in allowed_extensions:
                 return Response(
-                    {"error": f"File type {extension or 'unknown'} is not allowed."},
+                    {
+                        "error": (
+                            f"File type {extension or 'unknown'} "
+                            "is not allowed."
+                        )
+                    },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
@@ -1479,47 +1686,74 @@ class TicketConversationView(APIView):
             message=message_text,
             is_internal=is_internal,
         )
+
         for uploaded in files:
             ConversationAttachment.objects.create(
                 company_id=company_id,
                 message=message,
                 file=uploaded,
                 original_name=uploaded.name[:255],
-                content_type=getattr(uploaded, "content_type", "")[:120],
+                content_type=getattr(
+                    uploaded,
+                    "content_type",
+                    "",
+                )[:120],
                 size=uploaded.size,
             )
 
         if not is_internal:
             if staff:
                 notify_ticket_customer(
-                    ticket, "New reply on your ticket",
+                    ticket,
+                    "New reply on your ticket",
                     f"An agent replied to ticket {ticket.ticket_number}.",
                     "ticket_message",
                 )
             else:
                 create_notification(
-                    company=ticket.company, recipient=ticket.assigned_agent,
+                    company=ticket.company,
+                    recipient=ticket.assigned_agent,
                     title="New customer reply",
-                    body=f"The customer replied to ticket {ticket.ticket_number}.",
-                    kind="ticket_message", ticket=ticket,
+                    body=(
+                        f"The customer replied to ticket "
+                        f"{ticket.ticket_number}."
+                    ),
+                    kind="ticket_message",
+                    ticket=ticket,
                 )
+
         write_audit(
-            company=ticket.company, actor=request.user,
-            action="ticket.internal_note_added" if is_internal else "ticket.message_added",
-            resource_type="ConversationMessage", resource_id=message.id,
-            details={"ticket_id": ticket.id, "attachment_count": len(files)},
+            company=ticket.company,
+            actor=request.user,
+            action=(
+                "ticket.internal_note_added"
+                if is_internal
+                else "ticket.message_added"
+            ),
+            resource_type="ConversationMessage",
+            resource_id=message.id,
+            details={
+                "ticket_id": ticket.id,
+                "attachment_count": len(files),
+            },
             ip_address=request.META.get("REMOTE_ADDR"),
         )
 
         # The first staff reply satisfies the first-response SLA clock.
-        if staff and hasattr(ticket, "sla") and ticket.sla.first_responded_at is None:
-            from django.utils import timezone
+        if (
+            staff
+            and hasattr(ticket, "sla")
+            and ticket.sla.first_responded_at is None
+        ):
             ticket.sla.first_responded_at = timezone.now()
             ticket.sla.save(update_fields=["first_responded_at"])
 
-        message = ConversationMessage.objects.select_related("sender").prefetch_related(
+        message = ConversationMessage.objects.select_related(
+            "sender"
+        ).prefetch_related(
             "attachments"
         ).get(pk=message.pk)
+
         return Response(
             {
                 "message": "Conversation message created successfully.",
@@ -1529,299 +1763,786 @@ class TicketConversationView(APIView):
         )
 
 
-def membership_for(user, company_id):
-    return CompanyMembership.objects.select_related("role", "company").filter(
-        user=user, company_id=company_id, is_active=True, company__is_active=True
-    ).first()
-
-
-def admin_required(user, company_id):
-    membership = membership_for(user, company_id)
-    return membership if membership and membership.role.slug == "company_admin" else None
-
-
-def audit(company_id, actor, action, resource_type, resource_id="", details=None, request=None):
-    ip = request.META.get("REMOTE_ADDR") if request else None
-    AuditLog.objects.create(
-        company_id=company_id, actor=actor, action=action,
-        resource_type=resource_type, resource_id=str(resource_id),
-        details=details or {}, ip_address=ip,
-    )
-
+# =====================================================
+# 22. FAQ API
+# =====================================================
 
 class FAQView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, company_id):
         if not membership_for(request.user, company_id):
-            return Response({"error": "Active company membership required."}, status=403)
-        qs = FAQArticle.objects.filter(company_id=company_id, is_published=True).select_related("category")
-        return Response([{"id": x.id, "category": x.category.name, "question": x.question, "answer": x.answer} for x in qs])
+            return Response(
+                {"error": "Active company membership required."},
+                status=403,
+            )
+
+        qs = FAQArticle.objects.filter(
+            company_id=company_id,
+            is_published=True,
+        ).select_related("category")
+
+        return Response([
+            {
+                "id": x.id,
+                "category": x.category.name,
+                "question": x.question,
+                "answer": x.answer,
+            }
+            for x in qs
+        ])
 
     def post(self, request, company_id):
         if not admin_required(request.user, company_id):
-            return Response({"error": "Company administrator access required."}, status=403)
-        question, answer = str(request.data.get("question", "")).strip(), str(request.data.get("answer", "")).strip()
-        category_id = request.data.get("category")
-        category = FAQCategory.objects.filter(id=category_id, company_id=company_id, is_active=True).first()
-        if not question or not answer or not category:
-            return Response({"error": "question, answer and a valid category are required."}, status=400)
-        article = FAQArticle.objects.create(company_id=company_id, category=category, question=question, answer=answer, is_published=bool(request.data.get("is_published", False)), created_by=request.user)
-        audit(company_id, request.user, "faq.created", "FAQArticle", article.id, request=request)
-        return Response({"id": article.id, "question": article.question, "answer": article.answer, "is_published": article.is_published}, status=201)
+            return Response(
+                {"error": "Company administrator access required."},
+                status=403,
+            )
 
+        question = str(
+            request.data.get("question", "")
+        ).strip()
+
+        answer = str(
+            request.data.get("answer", "")
+        ).strip()
+
+        category_id = request.data.get("category")
+
+        category = FAQCategory.objects.filter(
+            id=category_id,
+            company_id=company_id,
+            is_active=True,
+        ).first()
+
+        if not question or not answer or not category:
+            return Response(
+                {
+                    "error": (
+                        "question, answer and a valid category are required."
+                    )
+                },
+                status=400,
+            )
+
+        article = FAQArticle.objects.create(
+            company_id=company_id,
+            category=category,
+            question=question,
+            answer=answer,
+            is_published=bool(
+                request.data.get("is_published", False)
+            ),
+            created_by=request.user,
+        )
+
+        audit(
+            company_id,
+            request.user,
+            "faq.created",
+            "FAQArticle",
+            article.id,
+            request=request,
+        )
+
+        return Response({
+            "id": article.id,
+            "question": article.question,
+            "answer": article.answer,
+            "is_published": article.is_published,
+        }, status=201)
+
+
+# =====================================================
+# BULK FAQ CREATION API
+# =====================================================
+
+class BulkFAQView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, company_id):
+        if not admin_required(request.user, company_id):
+            return Response(
+                {"error": "Company administrator access required."},
+                status=403,
+            )
+
+        faqs = request.data.get("faqs")
+
+        if not isinstance(faqs, list) or not faqs:
+            return Response(
+                {"error": "Provide a non-empty faqs list."},
+                status=400,
+            )
+
+        if len(faqs) > 100:
+            return Response(
+                {"error": "Maximum 100 FAQs per request."},
+                status=400,
+            )
+
+        validated_faqs = []
+
+        for index, item in enumerate(faqs):
+            if not isinstance(item, dict):
+                return Response(
+                    {"error": f"FAQ at index {index} must be an object."},
+                    status=400,
+                )
+
+            question = str(item.get("question", "")).strip()
+            answer = str(item.get("answer", "")).strip()
+            category_id = item.get("category")
+
+            category = FAQCategory.objects.filter(
+                id=category_id,
+                company_id=company_id,
+                is_active=True,
+            ).first()
+
+            if not question or not answer or not category:
+                return Response(
+                    {
+                        "error": (
+                            f"FAQ at index {index} requires a question, "
+                            "answer and valid category."
+                        )
+                    },
+                    status=400,
+                )
+
+            link = str(item.get("link", "")).strip()
+
+            if link:
+                from django.core.validators import URLValidator
+                from django.core.exceptions import ValidationError
+
+                try:
+                    URLValidator()(link)
+                except ValidationError:
+                    return Response(
+                        {"error": f"Invalid URL at FAQ index {index}."},
+                        status=400,
+                    )
+
+            is_published = item.get("is_published", False)
+
+            if not isinstance(is_published, bool):
+                return Response(
+                    {"error": f"is_published must be true or false at index {index}."},
+                    status=400,
+                )
+
+            validated_faqs.append({
+                "category": category,
+                "question": question,
+                "answer": answer,
+                "link": link,
+                "is_published": is_published,
+            })
+
+        from django.db import transaction
+
+        with transaction.atomic():
+            articles = FAQArticle.objects.bulk_create([
+                FAQArticle(
+                    company_id=company_id,
+                    category=item["category"],
+                    question=item["question"],
+                    answer=item["answer"],
+                    link=item["link"],
+                    is_published=item["is_published"],
+                    created_by=request.user,
+                )
+                for item in validated_faqs
+            ])
+
+            for article in articles:
+                audit(
+                    company_id,
+                    request.user,
+                    "faq.created",
+                    "FAQArticle",
+                    article.id,
+                    request=request,
+                )
+
+        return Response(
+            {
+                "message": f"{len(articles)} FAQs created successfully.",
+                "count": len(articles),
+                "faqs": [
+                    {
+                        "id": article.id,
+                        "question": article.question,
+                        "answer": article.answer,
+                        "link": article.link,
+                        "is_published": article.is_published,
+                    }
+                    for article in articles
+                ],
+            },
+            status=201,
+        )
+
+# =====================================================
+# 23. FAQ CATEGORY API
+# =====================================================
 
 class FAQCategoryView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, company_id):
         if not membership_for(request.user, company_id):
-            return Response({"error": "Active company membership required."}, status=403)
-        return Response(list(FAQCategory.objects.filter(company_id=company_id).values("id", "name", "description", "is_active")))
+            return Response(
+                {"error": "Active company membership required."},
+                status=403,
+            )
+
+        return Response(
+            list(
+                FAQCategory.objects.filter(
+                    company_id=company_id
+                ).values(
+                    "id",
+                    "name",
+                    "description",
+                    "is_active",
+                )
+            )
+        )
 
     def post(self, request, company_id):
         if not admin_required(request.user, company_id):
-            return Response({"error": "Company administrator access required."}, status=403)
-        name = str(request.data.get("name", "")).strip()
-        if not name:
-            return Response({"name": ["This field is required."]}, status=400)
-        obj, created = FAQCategory.objects.get_or_create(company_id=company_id, name=name, defaults={"description": request.data.get("description", "")})
-        if not created:
-            return Response({"name": ["This category already exists."]}, status=400)
-        return Response({"id": obj.id, "name": obj.name}, status=201)
+            return Response(
+                {"error": "Company administrator access required."},
+                status=403,
+            )
 
+        name = str(request.data.get("name", "")).strip()
+
+        if not name:
+            return Response(
+                {"name": ["This field is required."]},
+                status=400,
+            )
+
+        obj, created = FAQCategory.objects.get_or_create(
+            company_id=company_id,
+            name=name,
+            defaults={
+                "description": request.data.get("description", ""),
+            },
+        )
+
+        if not created:
+            return Response(
+                {"name": ["This category already exists."]},
+                status=400,
+            )
+
+        return Response(
+            {"id": obj.id, "name": obj.name},
+            status=201,
+        )
+
+
+# =====================================================
+# 24. SLA POLICY API
+# =====================================================
 
 class SLAPolicyView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, company_id):
         if not admin_required(request.user, company_id):
-            return Response({"error": "Company administrator access required."}, status=403)
-        return Response(list(SLAPolicy.objects.filter(company_id=company_id).values()))
+            return Response(
+                {"error": "Company administrator access required."},
+                status=403,
+            )
+
+        return Response(
+            list(
+                SLAPolicy.objects.filter(
+                    company_id=company_id
+                ).values()
+            )
+        )
 
     def post(self, request, company_id):
         if not admin_required(request.user, company_id):
-            return Response({"error": "Company administrator access required."}, status=403)
+            return Response(
+                {"error": "Company administrator access required."},
+                status=403,
+            )
+
         try:
             obj = SLAPolicy.objects.create(
-                company_id=company_id, name=request.data["name"],
+                company_id=company_id,
+                name=request.data["name"],
                 priority=request.data.get("priority", "medium"),
-                first_response_minutes=int(request.data.get("first_response_minutes", 240)),
-                resolution_minutes=int(request.data.get("resolution_minutes", 1440)),
-                is_active=bool(request.data.get("is_active", True)),
+                first_response_minutes=int(
+                    request.data.get("first_response_minutes", 240)
+                ),
+                resolution_minutes=int(
+                    request.data.get("resolution_minutes", 1440)
+                ),
+                is_active=bool(
+                    request.data.get("is_active", True)
+                ),
             )
-        except (KeyError, TypeError, ValueError):
-            return Response({"error": "Provide name and valid positive SLA minute values."}, status=400)
-        if obj.first_response_minutes <= 0 or obj.resolution_minutes <= 0:
-            obj.delete()
-            return Response({"error": "SLA minutes must be greater than zero."}, status=400)
-        audit(company_id, request.user, "sla_policy.created", "SLAPolicy", obj.id, request=request)
-        return Response({"id": obj.id, "name": obj.name, "priority": obj.priority, "first_response_minutes": obj.first_response_minutes, "resolution_minutes": obj.resolution_minutes}, status=201)
 
+        except (KeyError, TypeError, ValueError):
+            return Response(
+                {
+                    "error": (
+                        "Provide name and valid positive SLA minute values."
+                    )
+                },
+                status=400,
+            )
+
+        if (
+            obj.first_response_minutes <= 0
+            or obj.resolution_minutes <= 0
+        ):
+            obj.delete()
+
+            return Response(
+                {"error": "SLA minutes must be greater than zero."},
+                status=400,
+            )
+
+        audit(
+            company_id,
+            request.user,
+            "sla_policy.created",
+            "SLAPolicy",
+            obj.id,
+            request=request,
+        )
+
+        return Response({
+            "id": obj.id,
+            "name": obj.name,
+            "priority": obj.priority,
+            "first_response_minutes": obj.first_response_minutes,
+            "resolution_minutes": obj.resolution_minutes,
+        }, status=201)
+
+
+# =====================================================
+# 25. NOTIFICATION LIST API
+# =====================================================
 
 class NotificationListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, company_id):
         if not membership_for(request.user, company_id):
-            return Response({"error": "Active company membership required."}, status=403)
-        qs = Notification.objects.filter(company_id=company_id, recipient=request.user)
-        return Response(list(qs.values("id", "title", "body", "kind", "ticket_id", "is_read", "created_at")))
+            return Response(
+                {"error": "Active company membership required."},
+                status=403,
+            )
+
+        qs = Notification.objects.filter(
+            company_id=company_id,
+            recipient=request.user,
+        )
+
+        return Response(
+            list(
+                qs.values(
+                    "id",
+                    "title",
+                    "body",
+                    "kind",
+                    "ticket_id",
+                    "is_read",
+                    "created_at",
+                )
+            )
+        )
 
     def patch(self, request, company_id):
         if not membership_for(request.user, company_id):
-            return Response({"error": "Active company membership required."}, status=403)
+            return Response(
+                {"error": "Active company membership required."},
+                status=403,
+            )
+
         ids = request.data.get("ids")
-        qs = Notification.objects.filter(company_id=company_id, recipient=request.user)
+
+        qs = Notification.objects.filter(
+            company_id=company_id,
+            recipient=request.user,
+        )
+
         if ids is not None:
             if not isinstance(ids, list):
-                return Response({"ids": ["Expected a list of notification IDs."]}, status=400)
+                return Response(
+                    {"ids": ["Expected a list of notification IDs."]},
+                    status=400,
+                )
+
             qs = qs.filter(id__in=ids)
-        qs.update(is_read=True, read_at=timezone.now())
-        return Response({"message": "Notifications marked as read.", "updated": qs.count()})
 
+        updated = qs.update(
+            is_read=True,
+            read_at=timezone.now(),
+        )
 
-class LiveChatView(APIView):
-    permission_classes = [IsAuthenticated]
+        return Response({
+            "message": "Notifications marked as read.",
+            "updated": updated,
+        })
 
-    def get(self, request, company_id):
-        member = membership_for(request.user, company_id)
-        if not member:
-            return Response({"error": "Active company membership required."}, status=403)
-        qs = LiveChatSession.objects.filter(company_id=company_id)
-        if member.role.slug == "customer":
-            qs = qs.filter(customer=request.user)
-        elif member.role.slug == "agent":
-            qs = qs.filter(assigned_agent=request.user) | qs.filter(status="waiting", assigned_agent__isnull=True)
-        return Response(list(qs.values("id", "customer_id", "assigned_agent_id", "status", "subject", "started_at", "ended_at")))
-
-    def post(self, request, company_id):
-        member = membership_for(request.user, company_id)
-        if not member or member.role.slug != "customer":
-            return Response({"error": "Only an active company customer can start a live chat."}, status=403)
-        session = LiveChatSession.objects.create(company_id=company_id, customer=request.user, subject=str(request.data.get("subject", ""))[:200])
-        return Response({"id": session.id, "status": session.status}, status=201)
-
-
-class LiveChatMessageView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    def get_session(self, request, company_id, session_id):
-        member = membership_for(request.user, company_id)
-        if not member:
-            return None
-        session = LiveChatSession.objects.filter(id=session_id, company_id=company_id).first()
-        if not session:
-            return None
-        if member.role.slug == "customer" and session.customer_id != request.user.id:
-            return None
-        if member.role.slug == "agent" and session.assigned_agent_id not in (None, request.user.id):
-            return None
-        if member.role.slug not in ("customer", "agent", "company_admin"):
-            return None
-        return session
-
-    def get(self, request, company_id, session_id):
-        session = self.get_session(request, company_id, session_id)
-        if not session:
-            return Response({"error": "Chat session not found or access denied."}, status=404)
-        return Response(list(session.messages.select_related("sender").values("id", "sender_id", "sender__username", "message", "created_at")))
-
-    def post(self, request, company_id, session_id):
-        session = self.get_session(request, company_id, session_id)
-        if not session or session.status == "ended":
-            return Response({"error": "Chat session not found, inaccessible or ended."}, status=404)
-        message = str(request.data.get("message", "")).strip()
-        if not message:
-            return Response({"message": ["This field is required."]}, status=400)
-        obj = LiveChatMessage.objects.create(session=session, sender=request.user, message=message)
-        return Response({"id": obj.id, "message": obj.message, "created_at": obj.created_at}, status=201)
-
-
-class LiveChatAcceptView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @transaction.atomic
-    def patch(self, request, company_id, session_id):
-        member = membership_for(request.user, company_id)
-        if not member or member.role.slug not in ("agent", "company_admin"):
-            return Response({"error": "Agent or company administrator access required."}, status=403)
-        session = LiveChatSession.objects.select_for_update().filter(id=session_id, company_id=company_id, status="waiting", assigned_agent__isnull=True).first()
-        if not session:
-            return Response({"error": "Waiting chat session not found."}, status=404)
-        session.assigned_agent = request.user
-        session.status = "active"
-        session.save(update_fields=["assigned_agent", "status"])
-        return Response({"id": session.id, "status": session.status, "assigned_agent_id": request.user.id})
-
+# =====================================================
+# 29. TICKET FEEDBACK API
+# =====================================================
 
 class TicketFeedbackView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, company_id, ticket_id):
         member = membership_for(request.user, company_id)
+
         if not member or member.role.slug != "customer":
-            return Response({"error": "Active customer membership required."}, status=403)
-        ticket = Ticket.objects.select_related("customer").filter(id=ticket_id, company_id=company_id, customer__email__iexact=request.user.email, status__in=("resolved", "closed")).first()
+            return Response(
+                {"error": "Active customer membership required."},
+                status=403,
+            )
+
+        ticket = Ticket.objects.select_related("customer").filter(
+            id=ticket_id,
+            company_id=company_id,
+            customer__email__iexact=request.user.email,
+            status__in=("resolved", "closed"),
+        ).first()
+
         if not ticket:
-            return Response({"error": "Only your resolved or closed tickets can be rated."}, status=404)
+            return Response(
+                {
+                    "error": (
+                        "Only your resolved or closed tickets can be rated."
+                    )
+                },
+                status=404,
+            )
+
         try:
             rating = int(request.data.get("rating"))
-        except (TypeError, ValueError):
-            return Response({"rating": ["Provide an integer from 1 to 5."]}, status=400)
-        if rating < 1 or rating > 5:
-            return Response({"rating": ["Rating must be between 1 and 5."]}, status=400)
-        obj, created = TicketFeedback.objects.get_or_create(ticket=ticket, defaults={"company_id": company_id, "customer": ticket.customer, "rating": rating, "comment": str(request.data.get("comment", ""))})
-        if not created:
-            return Response({"error": "Feedback has already been submitted for this ticket."}, status=409)
-        audit(company_id, request.user, "ticket.feedback_submitted", "TicketFeedback", obj.id, {"rating": rating}, request)
-        return Response({"id": obj.id, "rating": obj.rating, "comment": obj.comment}, status=201)
 
+        except (TypeError, ValueError):
+            return Response(
+                {"rating": ["Provide an integer from 1 to 5."]},
+                status=400,
+            )
+
+        if rating < 1 or rating > 5:
+            return Response(
+                {"rating": ["Rating must be between 1 and 5."]},
+                status=400,
+            )
+
+        obj, created = TicketFeedback.objects.get_or_create(
+            ticket=ticket,
+            defaults={
+                "company_id": company_id,
+                "customer": ticket.customer,
+                "rating": rating,
+                "comment": str(
+                    request.data.get("comment", "")
+                ),
+            },
+        )
+
+        if not created:
+            return Response(
+                {
+                    "error": (
+                        "Feedback has already been submitted "
+                        "for this ticket."
+                    )
+                },
+                status=409,
+            )
+
+        audit(
+            company_id,
+            request.user,
+            "ticket.feedback_submitted",
+            "TicketFeedback",
+            obj.id,
+            {"rating": rating},
+            request,
+        )
+
+        return Response({
+            "id": obj.id,
+            "rating": obj.rating,
+            "comment": obj.comment,
+        }, status=201)
+
+
+# =====================================================
+# 30. COMPANY REPORTS API
+# =====================================================
 
 class CompanyReportsView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, company_id):
         if not admin_required(request.user, company_id):
-            return Response({"error": "Company administrator access required."}, status=403)
+            return Response(
+                {"error": "Company administrator access required."},
+                status=403,
+            )
+
         tickets = Ticket.objects.filter(company_id=company_id)
+
         return Response({
             "tickets": {
                 "total": tickets.count(),
-                "by_status": list(tickets.values("status").annotate(count=Count("id")).order_by("status")),
-                "by_category": list(tickets.values("complaint__category__name").annotate(count=Count("id")).order_by("-count")),
+                "by_status": list(
+                    tickets.values("status").annotate(
+                        count=Count("id")
+                    ).order_by("status")
+                ),
+                "by_category": list(
+                    tickets.values(
+                        "complaint__category__name"
+                    ).annotate(
+                        count=Count("id")
+                    ).order_by("-count")
+                ),
             },
-            "customers": Customer.objects.filter(company_id=company_id).count(),
+            "customers": Customer.objects.filter(
+                company_id=company_id
+            ).count(),
             "feedback": {
-                "count": TicketFeedback.objects.filter(company_id=company_id).count(),
-                "average_rating": TicketFeedback.objects.filter(company_id=company_id).aggregate(value=Avg("rating"))["value"],
+                "count": TicketFeedback.objects.filter(
+                    company_id=company_id
+                ).count(),
+                "average_rating": (
+                    TicketFeedback.objects.filter(
+                        company_id=company_id
+                    ).aggregate(
+                        value=Avg("rating")
+                    )["value"]
+                ),
             },
-            "live_chats": list(LiveChatSession.objects.filter(company_id=company_id).values("status").annotate(count=Count("id"))),
             "sla": {
-                "tracked_tickets": TicketSLA.objects.filter(ticket__company_id=company_id).count(),
-                "overdue_first_responses": TicketSLA.objects.filter(ticket__company_id=company_id, first_responded_at__isnull=True, response_due_at__lt=timezone.now()).count(),
-                "overdue_resolutions": TicketSLA.objects.filter(ticket__company_id=company_id, resolved_at__isnull=True, resolution_due_at__lt=timezone.now()).count(),
+                "tracked_tickets": TicketSLA.objects.filter(
+                    ticket__company_id=company_id
+                ).count(),
+                "overdue_first_responses": TicketSLA.objects.filter(
+                    ticket__company_id=company_id,
+                    first_responded_at__isnull=True,
+                    response_due_at__lt=timezone.now(),
+                ).count(),
+                "overdue_resolutions": TicketSLA.objects.filter(
+                    ticket__company_id=company_id,
+                    resolved_at__isnull=True,
+                    resolution_due_at__lt=timezone.now(),
+                ).count(),
             },
         })
 
+
+# =====================================================
+# 31. AUDIT LOG API
+# =====================================================
 
 class AuditLogView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, company_id):
         if not admin_required(request.user, company_id):
-            return Response({"error": "Company administrator access required."}, status=403)
-        qs = AuditLog.objects.filter(company_id=company_id).select_related("actor")
+            return Response(
+                {"error": "Company administrator access required."},
+                status=403,
+            )
+
+        qs = AuditLog.objects.filter(
+            company_id=company_id
+        ).select_related("actor")
+
         action = request.query_params.get("action")
+
         if action:
             qs = qs.filter(action=action)
-        return Response([{"id": x.id, "actor": x.actor.username if x.actor else None, "action": x.action, "resource_type": x.resource_type, "resource_id": x.resource_id, "details": x.details, "ip_address": x.ip_address, "created_at": x.created_at} for x in qs[:500]])
 
+        return Response([
+            {
+                "id": x.id,
+                "actor": x.actor.username if x.actor else None,
+                "action": x.action,
+                "resource_type": x.resource_type,
+                "resource_id": x.resource_id,
+                "details": x.details,
+                "ip_address": x.ip_address,
+                "created_at": x.created_at,
+            }
+            for x in qs[:500]
+        ])
+
+
+# =====================================================
+# 32. COMPANY SETTINGS API
+# =====================================================
 
 class CompanySettingsView(APIView):
     permission_classes = [IsAuthenticated]
-    ALLOWED_KEYS = {"company_profile", "business_hours", "notification_preferences", "ticket_preferences"}
+
+    ALLOWED_KEYS = {
+        "company_profile",
+        "business_hours",
+        "notification_preferences",
+        "ticket_preferences",
+    }
 
     def get(self, request, company_id):
         if not membership_for(request.user, company_id):
-            return Response({"error": "Active company membership required."}, status=403)
-        return Response({x.key: x.value for x in CompanySetting.objects.filter(company_id=company_id)})
+            return Response(
+                {"error": "Active company membership required."},
+                status=403,
+            )
+
+        return Response({
+            x.key: x.value
+            for x in CompanySetting.objects.filter(
+                company_id=company_id
+            )
+        })
 
     def patch(self, request, company_id):
         if not admin_required(request.user, company_id):
-            return Response({"error": "Company administrator access required."}, status=403)
+            return Response(
+                {"error": "Company administrator access required."},
+                status=403,
+            )
+
         if not isinstance(request.data, dict) or not request.data:
-            return Response({"error": "Provide a non-empty JSON object of settings."}, status=400)
+            return Response(
+                {
+                    "error": (
+                        "Provide a non-empty JSON object of settings."
+                    )
+                },
+                status=400,
+            )
+
         invalid = set(request.data.keys()) - self.ALLOWED_KEYS
+
         if invalid:
-            return Response({"error": "Unsupported setting keys.", "invalid_keys": sorted(invalid)}, status=400)
+            return Response(
+                {
+                    "error": "Unsupported setting keys.",
+                    "invalid_keys": sorted(invalid),
+                },
+                status=400,
+            )
+
         for key, value in request.data.items():
-            obj, _ = CompanySetting.objects.update_or_create(company_id=company_id, key=key, defaults={"value": value, "updated_by": request.user})
-            audit(company_id, request.user, "company_setting.updated", "CompanySetting", obj.id, {"key": key}, request)
-        return Response({"message": "Company settings updated.", "settings": {x.key: x.value for x in CompanySetting.objects.filter(company_id=company_id)}})
+            obj, _ = CompanySetting.objects.update_or_create(
+                company_id=company_id,
+                key=key,
+                defaults={
+                    "value": value,
+                    "updated_by": request.user,
+                },
+            )
 
+            audit(
+                company_id,
+                request.user,
+                "company_setting.updated",
+                "CompanySetting",
+                obj.id,
+                {"key": key},
+                request,
+            )
 
-class LiveChatEndView(APIView):
+        return Response({
+            "message": "Company settings updated.",
+            "settings": {
+                x.key: x.value
+                for x in CompanySetting.objects.filter(
+                    company_id=company_id
+                )
+            },
+        })
+
+# =====================================================
+# 33. AI SUPPORT API
+# =====================================================
+
+class AISupportView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def patch(self, request, company_id, session_id):
-        member = membership_for(request.user, company_id)
-        if not member:
-            return Response({"error": "Active company membership required."}, status=403)
-        session = LiveChatSession.objects.filter(id=session_id, company_id=company_id).first()
-        if not session:
-            return Response({"error": "Chat session not found."}, status=404)
-        allowed = (
-            (member.role.slug == "customer" and session.customer_id == request.user.id)
-            or (member.role.slug == "agent" and session.assigned_agent_id == request.user.id)
-            or member.role.slug == "company_admin"
+    def post(self, request, company_id):
+        # Verify that the logged-in user is an active customer
+        membership = CompanyMembership.objects.filter(
+            user=request.user,
+            company_id=company_id,
+            company__is_active=True,
+            is_active=True,
+            role__slug="customer",
+        ).select_related("company").first()
+
+        if membership is None:
+            return Response(
+                {
+                    "error": "Active customer membership is required."
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Get the customer's question
+        question = str(
+            request.data.get("question", "")
+        ).strip()
+
+        if not question:
+            return Response(
+                {"error": "Please enter your question."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if len(question) > 4000:
+            return Response(
+                {"error": "Question cannot exceed 4000 characters."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Retrieve FAQs belonging only to this company
+        faq_context = get_company_faq_context(company_id)
+
+        # Generate an AI response using Gemini
+        try:
+            answer = generate_ai_response(
+                question=question,
+                faq_context=faq_context,
+            )
+
+        except GeminiServiceError:
+            return Response(
+                {
+                    "error": (
+                        "AI Support is temporarily unavailable. "
+                        "Please try again later."
+                    )
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        return Response(
+            {
+                "company_id": company_id,
+                "question": question,
+                "answer": answer,
+                "source": "Gemini AI with company FAQ context",
+            },
+            status=status.HTTP_200_OK,
         )
-        if not allowed:
-            return Response({"error": "You cannot end this chat session."}, status=403)
-        if session.status == "ended":
-            return Response({"message": "Chat session is already ended.", "status": session.status})
-        session.status = "ended"
-        session.ended_at = timezone.now()
-        session.save(update_fields=["status", "ended_at"])
-        audit(company_id, request.user, "live_chat.ended", "LiveChatSession", session.id, request=request)
-        return Response({"message": "Chat session ended.", "status": session.status})

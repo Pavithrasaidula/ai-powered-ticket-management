@@ -1,0 +1,9 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/auth/token/refresh/
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: '{"refresh":"PASTE_REFRESH_TOKEN_HERE"}'
+order: 3000

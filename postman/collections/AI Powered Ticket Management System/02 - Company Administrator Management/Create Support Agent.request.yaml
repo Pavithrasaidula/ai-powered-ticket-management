@@ -1,0 +1,9 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/companies/1/admin/agents/
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: "{}"
+order: 2000

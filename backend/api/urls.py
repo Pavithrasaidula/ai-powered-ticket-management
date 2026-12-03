@@ -4,6 +4,7 @@ from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from api.views import (
+    AISupportView,
     GoogleLoginView,
     RegisterView,
     CompanyRegisterView,
@@ -41,23 +42,29 @@ from api.views import (
     # Advanced platform APIs
     FAQView,
         FAQCategoryView,
+        BulkFAQView,
         SLAPolicyView,
         NotificationListView,
-        LiveChatView,
-        LiveChatMessageView,
-        LiveChatAcceptView,
         TicketFeedbackView,
         CompanyReportsView,
         AuditLogView,
         CompanySettingsView,
-        LiveChatEndView,
 )
 
 
 urlpatterns = [
-
+    path(
+    "companies/<int:company_id>/ai-support/",
+    AISupportView.as_view(),
+    name="ai-support",
+),
     # FAQ and Knowledge Base
     path('companies/<int:company_id>/faqs/', FAQView.as_view(), name='company-faqs'),
+    path(
+    'companies/<int:company_id>/faqs/bulk/',
+    BulkFAQView.as_view(),
+    name='bulk-faqs'
+),
     path('companies/<int:company_id>/faq-categories/', FAQCategoryView.as_view(), name='faq-categories'),
 
     # SLA Policies
@@ -66,11 +73,6 @@ urlpatterns = [
     # Notifications
     path('companies/<int:company_id>/notifications/', NotificationListView.as_view(), name='notifications'),
 
-    # Live Chat
-    path('companies/<int:company_id>/live-chat/', LiveChatView.as_view(), name='live-chat'),
-    path('companies/<int:company_id>/live-chat/<int:session_id>/messages/', LiveChatMessageView.as_view(), name='live-chat-messages'),
-    path('companies/<int:company_id>/live-chat/<int:session_id>/accept/', LiveChatAcceptView.as_view(), name='live-chat-accept'),
-    path('companies/<int:company_id>/live-chat/<int:session_id>/end/', LiveChatEndView.as_view(), name='live-chat-end'),
 
     # Feedback, reports, audit and company settings
     path('companies/<int:company_id>/tickets/<int:ticket_id>/feedback/', TicketFeedbackView.as_view(), name='ticket-feedback'),

@@ -1,0 +1,2 @@
+$kind: collection
+description: Role-wise API collection with complete direct URLs for local Django server. No base_url or company_id variables are used.

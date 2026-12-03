@@ -1,0 +1,4 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/companies/1/live-chat/1/accept/
+method: PATCH
+order: 5000

@@ -1,0 +1,9 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/auth/register/
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: '{"username":"customer2","email":"customer2@example.com","password":"Test@12345","confirm_password":"Test@12345","first_name":"Customer","last_name":"Two"}'
+order: 1000
