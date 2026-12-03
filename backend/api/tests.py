@@ -274,6 +274,31 @@ class CompanyOnboardingAPITests(TestCase):
         )
         self.assertEqual(repeated.status_code, 200)
 
+    def test_customer_registration_rejects_weak_password(self):
+        admin = User.objects.create_user(
+            username="weak-password-admin",
+            email="weak-password-admin@example.test",
+            password="Strong-test-pass-123",
+        )
+        company = create_company_with_admin(
+            name="Password Policy Company",
+            slug="password-policy-company",
+            admin_user=admin,
+        )
+        response = self.client.post(
+            "/api/auth/register/",
+            {
+                "company_id": company.id,
+                "username": "weak-password-user",
+                "email": "weak-password-user@example.test",
+                "password": "password",
+                "confirm_password": "password",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("password", response.data)
+
     def test_company_join_does_not_downgrade_existing_agent(self):
         admin = User.objects.create_user(
             username="role-admin",
@@ -630,6 +655,54 @@ class ConversationAndFeedbackTests(TestCase):
         )
         self.client = APIClient()
         self.base = f"/api/companies/{self.company.id}/"
+
+    def test_reassigning_ticket_notifies_both_agents_once(self):
+        new_agent = User.objects.create_user(
+            username="replacement-agent",
+            email="replacement-agent@example.test",
+            password="Strong-test-pass-123",
+        )
+        CompanyMembership.objects.create(
+            user=new_agent,
+            company=self.company,
+            role=self.agent_role,
+        )
+        self.client.force_authenticate(user=self.admin)
+        url = self.base + f"admin/tickets/{self.ticket.id}/assign/"
+
+        same_agent = self.client.patch(
+            url,
+            {"assigned_agent": self.agent.id},
+            format="json",
+        )
+        self.assertEqual(same_agent.status_code, 200)
+        self.assertEqual(
+            Notification.objects.filter(ticket=self.ticket).count(),
+            0,
+        )
+
+        reassigned = self.client.patch(
+            url,
+            {"assigned_agent": new_agent.id},
+            format="json",
+        )
+        self.assertEqual(reassigned.status_code, 200)
+        self.assertEqual(
+            Notification.objects.filter(
+                ticket=self.ticket,
+                kind="ticket_assigned",
+                recipient=new_agent,
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            Notification.objects.filter(
+                ticket=self.ticket,
+                kind="ticket_reassigned",
+                recipient=self.agent,
+            ).count(),
+            1,
+        )
 
     def test_customer_agent_conversation_and_internal_note_visibility(self):
         self.client.force_authenticate(user=self.customer_user)
