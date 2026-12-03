@@ -394,6 +394,41 @@ class ConversationMessage(models.Model):
         return f"Message on {self.ticket.ticket_number} by {self.sender}"
 
 
+class MessageReadReceipt(models.Model):
+    """
+    Records that a specific conversation participant viewed a message.
+    A separate row per reader avoids treating an administrator's view
+    as proof that the assigned agent or customer has read the message.
+    """
+
+    message = models.ForeignKey(
+        ConversationMessage,
+        on_delete=models.CASCADE,
+        related_name="read_receipts",
+    )
+    reader = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="message_read_receipts",
+    )
+    read_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "message_read_receipts"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "reader"],
+                name="unique_message_read_receipt",
+            )
+        ]
+        indexes = [
+            models.Index(fields=["reader", "read_at"]),
+        ]
+
+    def __str__(self):
+        return f"Message {self.message_id} read by {self.reader_id}"
+
+
 class ConversationAttachment(models.Model):
     company = models.ForeignKey(
         Company,
@@ -520,6 +555,8 @@ class TicketSLA(models.Model):
     resolution_due_at = models.DateTimeField()
     first_responded_at = models.DateTimeField(null=True, blank=True)
     resolved_at = models.DateTimeField(null=True, blank=True)
+    first_response_breached_at = models.DateTimeField(null=True, blank=True)
+    resolution_breached_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
