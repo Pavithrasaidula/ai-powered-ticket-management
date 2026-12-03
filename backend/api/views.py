@@ -22,6 +22,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+from rest_framework.throttling import ScopedRateThrottle
 
 
 # =====================================================
@@ -2807,6 +2808,8 @@ class CompanySettingsView(APIView):
 
 class AISupportView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "ai_support"
 
     def post(self, request, company_id):
         # Verify that the logged-in user is an active customer
