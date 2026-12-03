@@ -1386,8 +1386,20 @@ class AdminTicketAssignmentView(APIView):
         new_agent = serializer.validated_data["assigned_agent"]
         old_agent_id = ticket.assigned_agent_id
 
-        ticket.assigned_agent = new_agent
+        if old_agent_id == new_agent.id:
+            return Response({
+                "message": "This ticket is already assigned to this agent.",
+                "ticket": {
+                    "id": ticket.id,
+                    "ticket_number": ticket.ticket_number,
+                    "status": ticket.status,
+                    "previous_agent_id": old_agent_id,
+                    "assigned_agent_id": new_agent.id,
+                    "assigned_agent": new_agent.username,
+                },
+            }, status=status.HTTP_200_OK)
 
+        ticket.assigned_agent = new_agent
         ticket.save(update_fields=[
             "assigned_agent",
             "updated_at",
@@ -1396,11 +1408,7 @@ class AdminTicketAssignmentView(APIView):
         write_audit(
             company=ticket.company,
             actor=request.user,
-            action=(
-                "ticket.assigned"
-                if old_agent_id is None
-                else "ticket.reassigned"
-            ),
+            action="ticket.reassigned",
             resource_type="Ticket",
             resource_id=ticket.id,
             details={
@@ -1419,10 +1427,21 @@ class AdminTicketAssignmentView(APIView):
             ticket=ticket,
         )
 
-        if old_agent_id == new_agent.id:
-            message = "This ticket is already assigned to this agent."
-        else:
-            message = "Ticket assigned successfully."
+        old_agent = User.objects.filter(pk=old_agent_id).first()
+        if old_agent is not None and old_agent.id != new_agent.id:
+            create_notification(
+                company=ticket.company,
+                recipient=old_agent,
+                title="Ticket reassigned",
+                body=(
+                    f"Ticket {ticket.ticket_number} has been reassigned "
+                    "to another agent."
+                ),
+                kind="ticket_reassigned",
+                ticket=ticket,
+            )
+
+        message = "Ticket reassigned successfully."
 
         return Response({
             "message": message,
