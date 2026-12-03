@@ -4,6 +4,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from api.models import (
     Company,
     CompanyMembership,
+    Customer,
     Permission,
     Role,
     RolePermission,
@@ -92,6 +93,72 @@ def create_company_with_admin(*, name, slug, admin_user):
         role=roles["company_admin"],
     )
     return company
+
+
+@transaction.atomic
+def join_company_as_customer(*, user, company_id):
+    """
+    Add an authenticated user to an active company as a customer.
+    Existing non-customer memberships are never silently downgraded.
+    """
+    if not user or not user.is_authenticated:
+        raise PermissionDenied("Authentication is required.")
+
+    if not user.email:
+        raise ValidationError("A verified email address is required.")
+
+    company = Company.objects.filter(
+        pk=company_id,
+        is_active=True,
+    ).first()
+    if company is None:
+        raise ValidationError("The company does not exist or is inactive.")
+
+    customer_role = Role.objects.filter(
+        company=company,
+        slug="customer",
+    ).first()
+    if customer_role is None:
+        raise ValidationError("The customer role is not configured.")
+
+    membership = (
+        CompanyMembership.objects.select_for_update()
+        .filter(user=user, company=company)
+        .select_related("role")
+        .first()
+    )
+
+    created = membership is None
+    if membership is not None:
+        if membership.role.slug != "customer":
+            raise ValidationError(
+                "You already have a different role in this company."
+            )
+        if not membership.is_active:
+            membership.is_active = True
+            membership.save(update_fields=["is_active", "updated_at"])
+    else:
+        membership = CompanyMembership.objects.create(
+            user=user,
+            company=company,
+            role=customer_role,
+            is_active=True,
+        )
+
+    customer, _ = Customer.objects.get_or_create(
+        company=company,
+        email=user.email,
+        defaults={
+            "first_name": user.first_name or user.username,
+            "last_name": user.last_name or "Customer",
+            "is_active": True,
+        },
+    )
+    if not customer.is_active:
+        customer.is_active = True
+        customer.save(update_fields=["is_active", "updated_at"])
+
+    return membership, created
 
 
 @transaction.atomic
