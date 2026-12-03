@@ -72,6 +72,9 @@ a recorded breach.
   as a public static directory.
 - Notifications currently use the in-app notification system; SMTP/email
   delivery is not configured.
-- Read receipts are persisted per reader when the conversation endpoint is
-  fetched. A frontend should refresh/poll the conversation to display updates;
-  WebSocket push delivery is not included.
+- Ticket conversations and live chat both persist read receipts per reader
+  when their message endpoints are fetched. A frontend should refresh/poll
+  these endpoints to display updates; WebSocket push delivery is not included.
+- Live chat is a REST polling workflow: customers start a waiting session,
+  agents/admins accept it, participants exchange messages, and either
+  participant can end it.
