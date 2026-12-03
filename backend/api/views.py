@@ -1817,6 +1817,12 @@ class TicketConversationView(APIView):
         }
 
         for uploaded in files:
+            if uploaded.size <= 0:
+                return Response(
+                    {"error": f"{uploaded.name} is empty."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             if uploaded.size > 10 * 1024 * 1024:
                 return Response(
                     {
@@ -2069,15 +2075,31 @@ class FAQView(APIView):
                 status=403,
             )
 
-        question = str(
-            request.data.get("question", "")
-        ).strip()
+        raw_question = request.data.get("question", "")
+        raw_answer = request.data.get("answer", "")
+        if not isinstance(raw_question, str) or not isinstance(raw_answer, str):
+            return Response(
+                {"error": "Question and answer must be text values."},
+                status=400,
+            )
 
-        answer = str(
-            request.data.get("answer", "")
-        ).strip()
-
+        question = raw_question.strip()
+        answer = raw_answer.strip()
         category_id = request.data.get("category")
+
+        if not question or len(question) > 255 or not answer:
+            return Response(
+                {"error": "Provide a question (up to 255 characters) and an answer."},
+                status=400,
+            )
+
+        if isinstance(category_id, bool):
+            category_id = None
+        else:
+            try:
+                category_id = int(category_id)
+            except (TypeError, ValueError):
+                category_id = None
 
         category = FAQCategory.objects.filter(
             id=category_id,
@@ -2138,6 +2160,7 @@ class FAQView(APIView):
             "id": article.id,
             "question": article.question,
             "answer": article.answer,
+            "link": article.link,
             "is_published": article.is_published,
         }, status=201)
 
@@ -2207,7 +2230,7 @@ class BulkFAQView(APIView):
                 from django.core.exceptions import ValidationError
 
                 try:
-                    URLValidator()(link)
+                    URLValidator(schemes=["http", "https"])(link)
                 except ValidationError:
                     return Response(
                         {"error": f"Invalid URL at FAQ index {index}."},
