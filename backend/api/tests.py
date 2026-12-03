@@ -1122,6 +1122,7 @@ class LiveChatAPITests(TestCase):
         self.assertEqual(accepted.status_code, 200)
         self.assertEqual(accepted.data["session"]["status"], "active")
 
+        self.client.force_authenticate(user=self.customer)
         customer_message = self.client.post(
             session_url + "messages/",
             {"message": "I cannot sign in."},
@@ -1144,6 +1145,7 @@ class LiveChatAPITests(TestCase):
         sender_messages = self.client.get(session_url + "messages/")
         self.assertTrue(sender_messages.data[0]["is_read"])
 
+        self.client.force_authenticate(user=self.agent)
         agent_reply = self.client.post(
             session_url + "messages/",
             {"message": "I can help you with that."},
@@ -1151,6 +1153,7 @@ class LiveChatAPITests(TestCase):
         )
         self.assertEqual(agent_reply.status_code, 201)
 
+        self.client.force_authenticate(user=self.customer)
         customer_messages = self.client.get(session_url + "messages/")
         self.assertTrue(customer_messages.data[1]["is_read"])
 
