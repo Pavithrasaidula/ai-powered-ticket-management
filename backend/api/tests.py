@@ -460,6 +460,60 @@ class SupportPlatformAPITests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data), 1)
 
+    @patch("api.views.generate_ai_response")
+    def test_ai_support_uses_company_faq_and_does_not_create_ticket(self, generate):
+        customer_user = User.objects.create_user(
+            username="ai-customer",
+            email="ai-customer@example.test",
+            password="Strong-test-pass-123",
+        )
+        customer_role = Role.objects.get(
+            company=self.company,
+            slug="customer",
+        )
+        CompanyMembership.objects.create(
+            user=customer_user,
+            company=self.company,
+            role=customer_role,
+        )
+        Customer.objects.create(
+            company=self.company,
+            first_name="AI",
+            last_name="Customer",
+            email=customer_user.email,
+        )
+        category = FAQCategory.objects.create(
+            company=self.company,
+            name="Account Help",
+        )
+        FAQArticle.objects.create(
+            company=self.company,
+            category=category,
+            question="How do I reset my password?",
+            answer="Use the password reset page.",
+            is_published=True,
+            created_by=self.admin,
+        )
+        generate.return_value = "Use the password reset page."
+
+        self.client.force_authenticate(user=customer_user)
+        response = self.client.post(
+            self.base + "ai-support/",
+            {"question": "How can I reset my password?"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["answer"],
+            "Use the password reset page.",
+        )
+        self.assertIn(
+            "How do I reset my password?",
+            generate.call_args.kwargs["faq_context"],
+        )
+        self.assertEqual(Ticket.objects.filter(company=self.company).count(), 0)
+
     def test_sla_policy_creation(self):
         response = self.client.post(
             self.base + "admin/sla-policies/",
