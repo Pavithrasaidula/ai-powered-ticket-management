@@ -43,7 +43,7 @@ SQLite is the default for local development. Set `DB_ENGINE=mysql`, `DB_NAME`, `
 - Live chat: `/api/companies/{company_id}/live-chat/`
 - Customer feedback: `/api/companies/{company_id}/tickets/{ticket_id}/feedback/`
 
-See `docs/API.md` for request examples and permissions.
+See [`docs/README.md`](docs/README.md) for the documentation index, [`docs/API.md`](docs/API.md) for request examples and permissions, and [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.md) for the folder map and file-placement rules.
 
 ## Docker deployment
 
