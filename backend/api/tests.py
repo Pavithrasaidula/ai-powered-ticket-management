@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from django.core.management import call_command
 from django.utils import timezone
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from api.models import CompanyMembership, Role
 from api.permissions import HasCompanyPermission, IsCompanyAdmin, IsCompanyMember
@@ -336,6 +337,29 @@ class CompanyOnboardingAPITests(TestCase):
             ).role.slug,
             "agent",
         )
+
+    def test_refresh_token_rotation_blacklists_the_previous_token(self):
+        user = User.objects.create_user(
+            username="refresh-user",
+            email="refresh-user@example.test",
+            password="Strong-test-pass-123",
+        )
+        old_refresh = str(RefreshToken.for_user(user))
+
+        rotated = self.client.post(
+            "/api/auth/token/refresh/",
+            {"refresh": old_refresh},
+            format="json",
+        )
+        self.assertEqual(rotated.status_code, 200)
+        self.assertIn("refresh", rotated.data)
+
+        reused = self.client.post(
+            "/api/auth/token/refresh/",
+            {"refresh": old_refresh},
+            format="json",
+        )
+        self.assertEqual(reused.status_code, 401)
 
     def test_inactive_user_cannot_log_in(self):
         user = User.objects.create_user(
