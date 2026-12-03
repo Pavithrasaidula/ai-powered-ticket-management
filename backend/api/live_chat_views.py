@@ -172,7 +172,15 @@ class LiveChatSessionListView(APIView):
 
     @transaction.atomic
     def post(self, request, company_id):
-        membership = _membership_for(request.user, company_id)
+        membership = CompanyMembership.objects.select_for_update().select_related(
+            "company",
+            "role",
+        ).filter(
+            user=request.user,
+            company_id=company_id,
+            company__is_active=True,
+            is_active=True,
+        ).first()
         if membership is None or membership.role.slug != "customer":
             return Response(
                 {"error": "Only active company customers can start a live chat."},
@@ -369,6 +377,12 @@ class LiveChatMessagesView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        session = LiveChatSession.objects.select_for_update().select_related(
+            "company",
+            "customer",
+            "assigned_agent",
+        ).get(pk=session.pk)
+
         if session.status == "ended":
             return Response(
                 {"error": "This live chat session has ended."},
@@ -470,6 +484,12 @@ class LiveChatSessionEndView(APIView):
                 {"error": "Live chat session not found or access denied."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+
+        session = LiveChatSession.objects.select_for_update().select_related(
+            "company",
+            "customer",
+            "assigned_agent",
+        ).get(pk=session.pk)
 
         if role == "agent" and session.assigned_agent_id != request.user.id:
             return Response(
