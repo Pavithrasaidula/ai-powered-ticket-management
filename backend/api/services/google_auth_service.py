@@ -14,6 +14,9 @@ class GoogleAuthError(Exception):
 
 @transaction.atomic
 def authenticate_google_user(token):
+    if not settings.GOOGLE_CLIENT_ID:
+        raise GoogleAuthError("Google sign-in is not configured.")
+
     try:
         id_info = id_token.verify_oauth2_token(
             token,
@@ -45,6 +48,8 @@ def authenticate_google_user(token):
     ).first()
 
     if social_account:
+        if not social_account.user.is_active:
+            raise GoogleAuthError("This account has been disabled.")
         return social_account.user, False
 
     existing_user = User.objects.filter(email__iexact=email).first()

@@ -3,9 +3,17 @@ from django.urls import path
 
 from rest_framework_simplejwt.views import TokenRefreshView
 
+from api.live_chat_views import (
+    LiveChatSessionListView,
+    LiveChatSessionAcceptView,
+    LiveChatMessagesView,
+    LiveChatSessionEndView,
+)
+
 from api.views import (
     AISupportView,
     GoogleLoginView,
+    CompanyJoinView,
     RegisterView,
     CompanyRegisterView,
     LoginView,
@@ -34,6 +42,7 @@ from api.views import (
     AgentTicketStatusUpdateView,
     AdminTicketStatusUpdateView,
     TicketConversationView,
+    TicketAttachmentDownloadView,
 
     # Admin Ticket Category APIs
     AdminTicketCategoryListView,
@@ -80,8 +89,31 @@ urlpatterns = [
     path('companies/<int:company_id>/admin/audit-logs/', AuditLogView.as_view(), name='audit-logs'),
     path('companies/<int:company_id>/admin/settings/', CompanySettingsView.as_view(), name='company-settings'),
 
+    # Live customer support chat
+    path(
+        'companies/<int:company_id>/live-chat/',
+        LiveChatSessionListView.as_view(),
+        name='live-chat-sessions',
+    ),
+    path(
+        'companies/<int:company_id>/live-chat/<int:session_id>/accept/',
+        LiveChatSessionAcceptView.as_view(),
+        name='live-chat-accept',
+    ),
+    path(
+        'companies/<int:company_id>/live-chat/<int:session_id>/messages/',
+        LiveChatMessagesView.as_view(),
+        name='live-chat-messages',
+    ),
+    path(
+        'companies/<int:company_id>/live-chat/<int:session_id>/end/',
+        LiveChatSessionEndView.as_view(),
+        name='live-chat-end',
+    ),
+
     # Authentication APIs
     path('auth/google/', GoogleLoginView.as_view(), name='google-login'),
+    path('auth/join-company/', CompanyJoinView.as_view(), name='company-join'),
     path('auth/company/register/', CompanyRegisterView.as_view(), name='company-register'),
     path('auth/register/', RegisterView.as_view(), name='register'),
     path('auth/login/', LoginView.as_view(), name='login'),
@@ -164,6 +196,11 @@ urlpatterns = [
         'companies/<int:company_id>/tickets/<int:ticket_id>/messages/',
         TicketConversationView.as_view(),
         name='ticket-conversation',
+    ),
+    path(
+        'companies/<int:company_id>/tickets/<int:ticket_id>/attachments/<int:attachment_id>/',
+        TicketAttachmentDownloadView.as_view(),
+        name='ticket-attachment-download',
     ),
 
     # Ticket Status APIs

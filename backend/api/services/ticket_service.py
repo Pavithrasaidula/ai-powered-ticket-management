@@ -134,6 +134,18 @@ def update_ticket_status(
         "ticket_status",
     )
 
+    if changed_by.id != ticket.assigned_agent_id:
+        create_notification(
+            company=ticket.company,
+            recipient=ticket.assigned_agent,
+            title="Ticket status updated",
+            body=(
+                f"Ticket {ticket.ticket_number} was moved to {new_status}."
+            ),
+            kind="ticket_status",
+            ticket=ticket,
+        )
+
     write_audit(
         company=ticket.company,
         actor=changed_by,

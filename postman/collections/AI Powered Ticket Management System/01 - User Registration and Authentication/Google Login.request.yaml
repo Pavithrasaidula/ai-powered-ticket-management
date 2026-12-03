@@ -5,5 +5,5 @@ headers:
   Content-Type: application/json
 body:
   type: text
-  content: '{"id_token":"PASTE_GOOGLE_ID_TOKEN_HERE"}'
+  content: '{"id_token":"PASTE_GOOGLE_ID_TOKEN_HERE","company_id":1}'
 order: 4000

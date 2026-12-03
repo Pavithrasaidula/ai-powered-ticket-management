@@ -4,6 +4,7 @@
 # =====================================================
 
 from django.db import transaction
+from django.http import FileResponse
 from django.db.models import Count, Avg
 from django.utils import timezone
 from django.utils.text import slugify
@@ -21,6 +22,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+from rest_framework.throttling import ScopedRateThrottle
 
 
 # =====================================================
@@ -36,6 +38,7 @@ from api.models import (
     TicketCategory,
     TicketStatusHistory,
     ConversationMessage,
+    MessageReadReceipt,
     ConversationAttachment,
     Role,
     FAQCategory,
@@ -59,6 +62,7 @@ from api.serializers import (
     RegisterSerializer,
     LoginSerializer,
     GoogleLoginSerializer,
+    CompanyJoinSerializer,
     ComplaintSerializer,
     CustomerSerializer,
     AgentCreateSerializer,
@@ -83,7 +87,10 @@ from api.permissions import (
 # SERVICE IMPORTS
 # =====================================================
 
-from api.services.authorization_service import create_company_with_admin
+from api.services.authorization_service import (
+    create_company_with_admin,
+    join_company_as_customer,
+)
 
 from api.services.ticket_service import (
     accept_complaint_and_create_ticket,
@@ -158,6 +165,7 @@ def audit(
 class GoogleLoginView(APIView):
     permission_classes = [AllowAny]
 
+    @transaction.atomic
     def post(self, request):
         serializer = GoogleLoginSerializer(data=request.data)
 
@@ -171,11 +179,46 @@ class GoogleLoginView(APIView):
 
         try:
             user, created = authenticate_google_user(google_token)
+            selected_membership = None
+            company_id = serializer.validated_data.get("company_id")
+
+            if company_id is not None:
+                selected_membership, _membership_created = (
+                    join_company_as_customer(
+                        user=user,
+                        company_id=company_id,
+                    )
+                )
+
+            memberships = list(
+                CompanyMembership.objects.filter(
+                    user=user,
+                    is_active=True,
+                    company__is_active=True,
+                ).select_related("company", "role")
+            )
             refresh = RefreshToken.for_user(user)
 
             return Response({
                 "message": "Google login successful",
                 "user_created": created,
+                "requires_company_selection": not bool(memberships),
+                "selected_company": (
+                    {
+                        "id": selected_membership.company_id,
+                        "name": selected_membership.company.name,
+                        "role": selected_membership.role.slug,
+                    }
+                    if selected_membership else None
+                ),
+                "companies": [
+                    {
+                        "id": item.company_id,
+                        "name": item.company.name,
+                        "role": item.role.slug,
+                    }
+                    for item in memberships
+                ],
                 "user": {
                     "id": user.id,
                     "username": user.username,
@@ -194,6 +237,65 @@ class GoogleLoginView(APIView):
                 {"error": str(error)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        except ValidationError as error:
+            return Response(
+                {"error": error.detail},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class CompanyJoinView(APIView):
+    """Allow an authenticated account to join an active company as a customer."""
+
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request):
+        serializer = CompanyJoinSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(
+                serializer.errors,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            membership, created = join_company_as_customer(
+                user=request.user,
+                company_id=serializer.validated_data["company_id"],
+            )
+        except ValidationError as error:
+            return Response(
+                {"error": error.detail},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        audit(
+            membership.company_id,
+            request.user,
+            "company.customer_joined",
+            "CompanyMembership",
+            membership.id,
+            {"role": membership.role.slug},
+            request,
+        )
+
+        return Response(
+            {
+                "message": (
+                    "Joined company successfully."
+                    if created else "You are already a customer of this company."
+                ),
+                "company": {
+                    "id": membership.company_id,
+                    "name": membership.company.name,
+                    "role": membership.role.slug,
+                },
+            },
+            status=(
+                status.HTTP_201_CREATED
+                if created else status.HTTP_200_OK
+            ),
+        )
 
 
 # =====================================================
@@ -328,13 +430,21 @@ class RegisterView(APIView):
             },
         )
 
-        Customer.objects.get_or_create(
+        customer, _customer_created = Customer.objects.get_or_create(
             company=company,
             email=user.email,
             defaults={
                 "first_name": user.first_name or user.username,
                 "last_name": user.last_name or "Customer",
             },
+        )
+        audit(
+            company.id,
+            user,
+            "customer.registered",
+            "Customer",
+            customer.id,
+            request=request,
         )
 
         return Response({
@@ -370,6 +480,7 @@ class LoginView(APIView):
 
         user = User.objects.filter(
             email__iexact=email,
+            is_active=True,
         ).first()
 
         if user is None or not user.check_password(password):
@@ -378,10 +489,26 @@ class LoginView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
+        memberships = list(
+            CompanyMembership.objects.filter(
+                user=user,
+                is_active=True,
+                company__is_active=True,
+            ).select_related("company", "role")
+        )
         refresh = RefreshToken.for_user(user)
 
         return Response({
             "message": "Login successful",
+            "requires_company_selection": not bool(memberships),
+            "companies": [
+                {
+                    "id": item.company_id,
+                    "name": item.company.name,
+                    "role": item.role.slug,
+                }
+                for item in memberships
+            ],
             "user": {
                 "id": user.id,
                 "username": user.username,
@@ -401,6 +528,7 @@ class LoginView(APIView):
 class CustomerComplaintCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, company_id):
         membership = CompanyMembership.objects.filter(
             user=request.user,
@@ -437,6 +565,15 @@ class CustomerComplaintCreateView(APIView):
             complaint = serializer.save(
                 company=membership.company,
                 customer=customer,
+            )
+            audit(
+                company_id,
+                request.user,
+                "complaint.created",
+                "Complaint",
+                complaint.id,
+                {"subject": complaint.subject},
+                request,
             )
 
             return Response({
@@ -696,6 +833,15 @@ class AdminAgentListView(APIView):
             role=agent_role,
             is_active=True,
         )
+        audit(
+            company_id,
+            request.user,
+            "agent.created",
+            "User",
+            user.id,
+            {"email": user.email},
+            request,
+        )
 
         return Response({
             "message": "Agent created successfully.",
@@ -755,6 +901,7 @@ class AdminAgentDetailView(APIView):
             partial=False,
         )
 
+    @transaction.atomic
     def patch(self, request, company_id, agent_id):
         if "is_active" in request.data:
             membership = self.get_agent(company_id, agent_id)
@@ -775,6 +922,14 @@ class AdminAgentDetailView(APIView):
 
             membership.is_active = is_active
             membership.save(update_fields=["is_active"])
+            audit(
+                company_id,
+                request.user,
+                "agent.activated" if is_active else "agent.deactivated",
+                "User",
+                membership.user_id,
+                request=request,
+            )
 
             return Response({
                 "message": (
@@ -794,6 +949,7 @@ class AdminAgentDetailView(APIView):
             partial=True,
         )
 
+    @transaction.atomic
     def update_agent(self, request, company_id, agent_id, partial):
         membership = self.get_agent(company_id, agent_id)
 
@@ -820,6 +976,15 @@ class AdminAgentDetailView(APIView):
             setattr(membership.user, field, value)
 
         membership.user.save()
+        audit(
+            company_id,
+            request.user,
+            "agent.updated",
+            "User",
+            membership.user_id,
+            {"updated_fields": sorted(serializer.validated_data.keys())},
+            request,
+        )
 
         return Response({
             "message": "Agent updated successfully.",
@@ -860,6 +1025,7 @@ class AdminCustomerListView(APIView):
             status=status.HTTP_200_OK,
         )
 
+    @transaction.atomic
     def post(self, request, company_id):
         if not Company.objects.filter(
             id=company_id,
@@ -877,6 +1043,15 @@ class AdminCustomerListView(APIView):
 
         if serializer.is_valid():
             customer = serializer.save(company_id=company_id)
+            audit(
+                company_id,
+                request.user,
+                "customer.created",
+                "Customer",
+                customer.id,
+                {"email": customer.email},
+                request,
+            )
 
             return Response({
                 "message": "Customer created successfully.",
@@ -935,6 +1110,7 @@ class AdminCustomerDetailView(APIView):
             partial=True,
         )
 
+    @transaction.atomic
     def update_customer(self, request, company_id, customer_id, partial):
         customer = self.get_customer(company_id, customer_id)
 
@@ -952,7 +1128,16 @@ class AdminCustomerDetailView(APIView):
         )
 
         if serializer.is_valid():
-            serializer.save()
+            customer = serializer.save()
+            audit(
+                company_id,
+                request.user,
+                "customer.updated",
+                "Customer",
+                customer.id,
+                {"updated_fields": sorted(serializer.validated_data.keys())},
+                request,
+            )
 
             return Response({
                 "message": "Customer updated successfully.",
@@ -1146,6 +1331,7 @@ class AdminTicketCategoryListView(APIView):
             status=status.HTTP_200_OK,
         )
 
+    @transaction.atomic
     def post(self, request, company_id):
         company = Company.objects.filter(
             id=company_id,
@@ -1165,6 +1351,15 @@ class AdminTicketCategoryListView(APIView):
 
         if serializer.is_valid():
             category = serializer.save(company=company)
+            audit(
+                company_id,
+                request.user,
+                "ticket_category.created",
+                "TicketCategory",
+                category.id,
+                {"name": category.name},
+                request,
+            )
 
             return Response({
                 "message": "Ticket category created successfully.",
@@ -1223,6 +1418,7 @@ class AdminTicketCategoryDetailView(APIView):
             partial=True,
         )
 
+    @transaction.atomic
     def update_category(self, request, company_id, category_id, partial):
         category = self.get_category(company_id, category_id)
 
@@ -1240,7 +1436,16 @@ class AdminTicketCategoryDetailView(APIView):
         )
 
         if serializer.is_valid():
-            serializer.save()
+            category = serializer.save()
+            audit(
+                company_id,
+                request.user,
+                "ticket_category.updated",
+                "TicketCategory",
+                category.id,
+                {"updated_fields": sorted(serializer.validated_data.keys())},
+                request,
+            )
 
             message = "Ticket category updated successfully."
 
@@ -1296,8 +1501,20 @@ class AdminTicketAssignmentView(APIView):
         new_agent = serializer.validated_data["assigned_agent"]
         old_agent_id = ticket.assigned_agent_id
 
-        ticket.assigned_agent = new_agent
+        if old_agent_id == new_agent.id:
+            return Response({
+                "message": "This ticket is already assigned to this agent.",
+                "ticket": {
+                    "id": ticket.id,
+                    "ticket_number": ticket.ticket_number,
+                    "status": ticket.status,
+                    "previous_agent_id": old_agent_id,
+                    "assigned_agent_id": new_agent.id,
+                    "assigned_agent": new_agent.username,
+                },
+            }, status=status.HTTP_200_OK)
 
+        ticket.assigned_agent = new_agent
         ticket.save(update_fields=[
             "assigned_agent",
             "updated_at",
@@ -1306,11 +1523,7 @@ class AdminTicketAssignmentView(APIView):
         write_audit(
             company=ticket.company,
             actor=request.user,
-            action=(
-                "ticket.assigned"
-                if old_agent_id is None
-                else "ticket.reassigned"
-            ),
+            action="ticket.reassigned",
             resource_type="Ticket",
             resource_id=ticket.id,
             details={
@@ -1329,10 +1542,21 @@ class AdminTicketAssignmentView(APIView):
             ticket=ticket,
         )
 
-        if old_agent_id == new_agent.id:
-            message = "This ticket is already assigned to this agent."
-        else:
-            message = "Ticket assigned successfully."
+        old_agent = User.objects.filter(pk=old_agent_id).first()
+        if old_agent is not None and old_agent.id != new_agent.id:
+            create_notification(
+                company=ticket.company,
+                recipient=old_agent,
+                title="Ticket reassigned",
+                body=(
+                    f"Ticket {ticket.ticket_number} has been reassigned "
+                    "to another agent."
+                ),
+                kind="ticket_reassigned",
+                ticket=ticket,
+            )
+
+        message = "Ticket reassigned successfully."
 
         return Response({
             "message": message,
@@ -1517,7 +1741,37 @@ class TicketConversationView(APIView):
 
         return ticket, is_customer, (is_admin or is_agent)
 
-    def serialize_message(self, message):
+    def serialize_message(self, message, ticket, customer_user_id):
+        receipts = list(message.read_receipts.all())
+
+        if message.is_internal:
+            # Internal notes are shared by support staff. A view by another
+            # authorized staff member counts as a read.
+            read_receipt = next(
+                (
+                    receipt for receipt in receipts
+                    if receipt.reader_id != message.sender_id
+                ),
+                None,
+            )
+        else:
+            # Public customer messages are read by the assigned agent;
+            # public staff replies are read by the customer. An admin
+            # opening the thread is not a substitute for either recipient.
+            expected_reader_id = (
+                ticket.assigned_agent_id
+                if customer_user_id and message.sender_id == customer_user_id
+                else customer_user_id
+            )
+            read_receipt = next(
+                (
+                    receipt for receipt in receipts
+                    if expected_reader_id is not None
+                    and receipt.reader_id == expected_reader_id
+                ),
+                None,
+            )
+
         return {
             "id": message.id,
             "ticket_id": message.ticket_id,
@@ -1528,18 +1782,15 @@ class TicketConversationView(APIView):
             "message": message.message,
             "is_internal": message.is_internal,
             "created_at": message.created_at,
-
-            # READ RECEIPT FIELDS
-            "is_read": message.read_at is not None,
-            "read_at": message.read_at,
-
+            "is_read": read_receipt is not None,
+            "read_at": read_receipt.read_at if read_receipt else None,
             "attachments": [
                 {
                     "id": item.id,
                     "name": item.original_name,
                     "content_type": item.content_type,
                     "size": item.size,
-                    "url": item.file.url if item.file else None,
+                    "url": (f"/api/companies/{ticket.company_id}/tickets/{ticket.id}/attachments/{item.id}/" if item.file else None),
                 }
                 for item in message.attachments.all()
             ],
@@ -1558,33 +1809,37 @@ class TicketConversationView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        customer_user_id = User.objects.filter(
+            email__iexact=ticket.customer.email,
+            is_active=True,
+        ).values_list("id", flat=True).first()
+
         messages = ticket.conversation_messages.select_related(
             "sender"
         ).prefetch_related(
-            "attachments"
+            "attachments",
+            "read_receipts",
         )
 
         # Customers must not see internal notes.
         if is_customer:
             messages = messages.filter(is_internal=False)
 
-        # READ RECEIPT:
-        # Mark incoming customer-visible messages as read automatically.
-        # Do not mark the current user's own messages as read.
-        # Do not mark internal notes as read.
-        messages.filter(
-            is_internal=False,
-        ).exclude(
-            sender=request.user,
-        ).filter(
-            read_at__isnull=True,
-        ).update(
-            read_at=timezone.now(),
-        )
+        # Opening the conversation is the read action. Store a receipt for
+        # this exact reader; do not overwrite a global message timestamp.
+        incoming_message_ids = messages.exclude(
+            sender=request.user
+        ).values_list("id", flat=True)
+
+        for message_id in incoming_message_ids:
+            MessageReadReceipt.objects.get_or_create(
+                message_id=message_id,
+                reader=request.user,
+            )
 
         return Response(
             [
-                self.serialize_message(item)
+                self.serialize_message(item, ticket, customer_user_id)
                 for item in messages
             ],
             status=status.HTTP_200_OK,
@@ -1604,19 +1859,37 @@ class TicketConversationView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        message_text = str(
-            request.data.get("message", "")
-        ).strip()
-
-        if not message_text:
+        raw_message = request.data.get("message", "")
+        if not isinstance(raw_message, str):
             return Response(
-                {"message": "This field is required."},
+                {"message": ["Expected a text value."]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        is_internal = str(
-            request.data.get("is_internal", "false")
-        ).lower() in ("true", "1", "yes")
+        message_text = raw_message.strip()
+        if not message_text:
+            return Response(
+                {"message": ["This field is required."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(message_text) > 10000:
+            return Response(
+                {"message": ["Message cannot exceed 10000 characters."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        raw_is_internal = request.data.get("is_internal", False)
+        if isinstance(raw_is_internal, bool):
+            is_internal = raw_is_internal
+        elif str(raw_is_internal).lower() in ("true", "1"):
+            is_internal = True
+        elif str(raw_is_internal).lower() in ("false", "0", ""):
+            is_internal = False
+        else:
+            return Response(
+                {"is_internal": ["Expected true or false."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         if is_internal and not staff:
             return Response(
@@ -1642,6 +1915,8 @@ class TicketConversationView(APIView):
             )
 
         import os
+        import mimetypes
+        import zipfile
 
         allowed_extensions = {
             ".pdf",
@@ -1656,6 +1931,12 @@ class TicketConversationView(APIView):
         }
 
         for uploaded in files:
+            if uploaded.size <= 0:
+                return Response(
+                    {"error": f"{uploaded.name} is empty."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             if uploaded.size > 10 * 1024 * 1024:
                 return Response(
                     {
@@ -1679,6 +1960,52 @@ class TicketConversationView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+            # Validate file signatures rather than trusting the browser's
+            # Content-Type header or the filename extension alone.
+            header = uploaded.read(16)
+            uploaded.seek(0)
+            valid_signature = True
+
+            if extension == ".pdf":
+                valid_signature = header.startswith(b"%PDF-")
+            elif extension == ".png":
+                valid_signature = header.startswith(b"\x89PNG\r\n\x1a\n")
+            elif extension in (".jpg", ".jpeg"):
+                valid_signature = header.startswith(b"\xff\xd8\xff")
+            elif extension in (".doc", ".xls"):
+                valid_signature = header.startswith(
+                    b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+                )
+            elif extension in (".docx", ".xlsx"):
+                try:
+                    with zipfile.ZipFile(uploaded) as archive:
+                        names = set(archive.namelist())
+                    required_member = (
+                        "word/document.xml"
+                        if extension == ".docx"
+                        else "xl/workbook.xml"
+                    )
+                    valid_signature = required_member in names
+                except (zipfile.BadZipFile, OSError):
+                    valid_signature = False
+                finally:
+                    uploaded.seek(0)
+            elif extension in (".txt", ".csv"):
+                sample = uploaded.read(8192)
+                uploaded.seek(0)
+                valid_signature = b"\x00" not in sample
+
+            if not valid_signature:
+                return Response(
+                    {
+                        "error": (
+                            f"{uploaded.name} does not match its "
+                            "declared file type."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         message = ConversationMessage.objects.create(
             company_id=company_id,
             ticket=ticket,
@@ -1693,10 +2020,9 @@ class TicketConversationView(APIView):
                 message=message,
                 file=uploaded,
                 original_name=uploaded.name[:255],
-                content_type=getattr(
-                    uploaded,
-                    "content_type",
-                    "",
+                content_type=(
+                    mimetypes.guess_type(uploaded.name)[0]
+                    or "application/octet-stream"
                 )[:120],
                 size=uploaded.size,
             )
@@ -1739,27 +2065,88 @@ class TicketConversationView(APIView):
             ip_address=request.META.get("REMOTE_ADDR"),
         )
 
-        # The first staff reply satisfies the first-response SLA clock.
+        # Only a customer-visible staff reply satisfies first response.
+        # Internal notes must not stop the customer's response clock.
         if (
             staff
+            and not is_internal
             and hasattr(ticket, "sla")
             and ticket.sla.first_responded_at is None
         ):
             ticket.sla.first_responded_at = timezone.now()
             ticket.sla.save(update_fields=["first_responded_at"])
 
+        customer_user_id = User.objects.filter(
+            email__iexact=ticket.customer.email,
+            is_active=True,
+        ).values_list("id", flat=True).first()
+
         message = ConversationMessage.objects.select_related(
             "sender"
         ).prefetch_related(
-            "attachments"
+            "attachments",
+            "read_receipts",
         ).get(pk=message.pk)
 
         return Response(
             {
                 "message": "Conversation message created successfully.",
-                "data": self.serialize_message(message),
+                "data": self.serialize_message(
+                    message, ticket, customer_user_id
+                ),
             },
             status=status.HTTP_201_CREATED,
+        )
+
+
+class TicketAttachmentDownloadView(APIView):
+    """Stream ticket attachments only to authorized conversation participants."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, company_id, ticket_id, attachment_id):
+        ticket, is_customer, _staff = TicketConversationView().get_access(
+            request,
+            company_id,
+            ticket_id,
+        )
+        if ticket is None:
+            return Response(
+                {"error": "Attachment not found or you do not have access."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        attachment = ConversationAttachment.objects.select_related(
+            "message"
+        ).filter(
+            id=attachment_id,
+            company_id=company_id,
+            message__ticket=ticket,
+        ).first()
+
+        if attachment is None or (
+            is_customer and attachment.message.is_internal
+        ):
+            return Response(
+                {"error": "Attachment not found or you do not have access."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            file_handle = attachment.file.open("rb")
+        except (FileNotFoundError, OSError, ValueError):
+            return Response(
+                {"error": "The requested attachment is unavailable."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return FileResponse(
+            file_handle,
+            as_attachment=True,
+            filename=attachment.original_name,
+            content_type=(
+                attachment.content_type or "application/octet-stream"
+            ),
         )
 
 
@@ -1780,6 +2167,8 @@ class FAQView(APIView):
         qs = FAQArticle.objects.filter(
             company_id=company_id,
             is_published=True,
+            category__is_active=True,
+            category__company_id=company_id,
         ).select_related("category")
 
         return Response([
@@ -1788,10 +2177,12 @@ class FAQView(APIView):
                 "category": x.category.name,
                 "question": x.question,
                 "answer": x.answer,
+                "link": x.link,
             }
             for x in qs
         ])
 
+    @transaction.atomic
     def post(self, request, company_id):
         if not admin_required(request.user, company_id):
             return Response(
@@ -1799,15 +2190,31 @@ class FAQView(APIView):
                 status=403,
             )
 
-        question = str(
-            request.data.get("question", "")
-        ).strip()
+        raw_question = request.data.get("question", "")
+        raw_answer = request.data.get("answer", "")
+        if not isinstance(raw_question, str) or not isinstance(raw_answer, str):
+            return Response(
+                {"error": "Question and answer must be text values."},
+                status=400,
+            )
 
-        answer = str(
-            request.data.get("answer", "")
-        ).strip()
-
+        question = raw_question.strip()
+        answer = raw_answer.strip()
         category_id = request.data.get("category")
+
+        if not question or len(question) > 255 or not answer:
+            return Response(
+                {"error": "Provide a question (up to 255 characters) and an answer."},
+                status=400,
+            )
+
+        if isinstance(category_id, bool):
+            category_id = None
+        else:
+            try:
+                category_id = int(category_id)
+            except (TypeError, ValueError):
+                category_id = None
 
         category = FAQCategory.objects.filter(
             id=category_id,
@@ -1825,14 +2232,33 @@ class FAQView(APIView):
                 status=400,
             )
 
+        is_published = request.data.get("is_published", False)
+        if not isinstance(is_published, bool):
+            return Response(
+                {"is_published": ["Expected true or false."]},
+                status=400,
+            )
+
+        link = str(request.data.get("link", "")).strip()
+        if link:
+            from django.core.validators import URLValidator
+            from django.core.exceptions import ValidationError as DjangoValidationError
+
+            try:
+                URLValidator(schemes=["http", "https"])(link)
+            except DjangoValidationError:
+                return Response(
+                    {"link": ["Enter a valid HTTP or HTTPS URL."]},
+                    status=400,
+                )
+
         article = FAQArticle.objects.create(
             company_id=company_id,
             category=category,
             question=question,
             answer=answer,
-            is_published=bool(
-                request.data.get("is_published", False)
-            ),
+            link=link,
+            is_published=is_published,
             created_by=request.user,
         )
 
@@ -1849,6 +2275,7 @@ class FAQView(APIView):
             "id": article.id,
             "question": article.question,
             "answer": article.answer,
+            "link": article.link,
             "is_published": article.is_published,
         }, status=201)
 
@@ -1893,6 +2320,19 @@ class BulkFAQView(APIView):
             question = str(item.get("question", "")).strip()
             answer = str(item.get("answer", "")).strip()
             category_id = item.get("category")
+            if isinstance(category_id, bool):
+                category_id = None
+            else:
+                try:
+                    category_id = int(category_id)
+                except (TypeError, ValueError):
+                    category_id = None
+
+            if not question or len(question) > 255 or not answer:
+                return Response(
+                    {"error": f"FAQ at index {index} has invalid question or answer text."},
+                    status=400,
+                )
 
             category = FAQCategory.objects.filter(
                 id=category_id,
@@ -1914,11 +2354,16 @@ class BulkFAQView(APIView):
             link = str(item.get("link", "")).strip()
 
             if link:
+                if len(link) > 500:
+                    return Response(
+                        {"error": f"URL at FAQ index {index} is too long."},
+                        status=400,
+                    )
                 from django.core.validators import URLValidator
                 from django.core.exceptions import ValidationError
 
                 try:
-                    URLValidator()(link)
+                    URLValidator(schemes=["http", "https"])(link)
                 except ValidationError:
                     return Response(
                         {"error": f"Invalid URL at FAQ index {index}."},
@@ -1999,11 +2444,15 @@ class FAQCategoryView(APIView):
                 status=403,
             )
 
+        categories = FAQCategory.objects.filter(
+            company_id=company_id,
+        )
+        if not admin_required(request.user, company_id):
+            categories = categories.filter(is_active=True)
+
         return Response(
             list(
-                FAQCategory.objects.filter(
-                    company_id=company_id
-                ).values(
+                categories.values(
                     "id",
                     "name",
                     "description",
@@ -2012,6 +2461,7 @@ class FAQCategoryView(APIView):
             )
         )
 
+    @transaction.atomic
     def post(self, request, company_id):
         if not admin_required(request.user, company_id):
             return Response(
@@ -2019,11 +2469,18 @@ class FAQCategoryView(APIView):
                 status=403,
             )
 
-        name = str(request.data.get("name", "")).strip()
-
-        if not name:
+        raw_name = request.data.get("name", "")
+        description = request.data.get("description", "")
+        if not isinstance(raw_name, str) or not isinstance(description, str):
             return Response(
-                {"name": ["This field is required."]},
+                {"error": "Category name and description must be text."},
+                status=400,
+            )
+
+        name = raw_name.strip()
+        if not name or len(name) > 120:
+            return Response(
+                {"name": ["Provide a name of at most 120 characters."]},
                 status=400,
             )
 
@@ -2031,7 +2488,7 @@ class FAQCategoryView(APIView):
             company_id=company_id,
             name=name,
             defaults={
-                "description": request.data.get("description", ""),
+                "description": description.strip(),
             },
         )
 
@@ -2040,6 +2497,16 @@ class FAQCategoryView(APIView):
                 {"name": ["This category already exists."]},
                 status=400,
             )
+
+        audit(
+            company_id,
+            request.user,
+            "faq_category.created",
+            "FAQCategory",
+            obj.id,
+            {"name": obj.name},
+            request,
+        )
 
         return Response(
             {"id": obj.id, "name": obj.name},
@@ -2069,6 +2536,7 @@ class SLAPolicyView(APIView):
             )
         )
 
+    @transaction.atomic
     def post(self, request, company_id):
         if not admin_required(request.user, company_id):
             return Response(
@@ -2076,42 +2544,71 @@ class SLAPolicyView(APIView):
                 status=403,
             )
 
+        name = request.data.get("name")
+        priority = request.data.get("priority", "medium")
+        is_active = request.data.get("is_active", True)
+
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+            return Response(
+                {"name": ["Provide a name of at most 120 characters."]},
+                status=400,
+            )
+
+        if not isinstance(priority, str) or priority not in {"low", "medium", "high", "urgent"}:
+            return Response(
+                {"priority": ["Choose low, medium, high or urgent."]},
+                status=400,
+            )
+
+        if not isinstance(is_active, bool):
+            return Response(
+                {"is_active": ["Expected true or false."]},
+                status=400,
+            )
+
+        raw_first_response = request.data.get("first_response_minutes", 240)
+        raw_resolution = request.data.get("resolution_minutes", 1440)
+
         try:
-            obj = SLAPolicy.objects.create(
-                company_id=company_id,
-                name=request.data["name"],
-                priority=request.data.get("priority", "medium"),
-                first_response_minutes=int(
-                    request.data.get("first_response_minutes", 240)
-                ),
-                resolution_minutes=int(
-                    request.data.get("resolution_minutes", 1440)
-                ),
-                is_active=bool(
-                    request.data.get("is_active", True)
-                ),
-            )
+            if (
+                isinstance(raw_first_response, bool)
+                or isinstance(raw_resolution, bool)
+                or not str(raw_first_response).isdigit()
+                or not str(raw_resolution).isdigit()
+            ):
+                raise ValueError
 
-        except (KeyError, TypeError, ValueError):
+            first_response_minutes = int(raw_first_response)
+            resolution_minutes = int(raw_resolution)
+        except (TypeError, ValueError):
             return Response(
-                {
-                    "error": (
-                        "Provide name and valid positive SLA minute values."
-                    )
-                },
+                {"error": "SLA minute values must be positive integers."},
                 status=400,
             )
 
-        if (
-            obj.first_response_minutes <= 0
-            or obj.resolution_minutes <= 0
-        ):
-            obj.delete()
-
+        if first_response_minutes <= 0 or resolution_minutes <= 0:
             return Response(
-                {"error": "SLA minutes must be greater than zero."},
+                {"error": "SLA minute values must be positive integers."},
                 status=400,
             )
+
+        if SLAPolicy.objects.filter(
+            company_id=company_id,
+            name__iexact=name.strip(),
+        ).exists():
+            return Response(
+                {"name": ["An SLA policy with this name already exists."]},
+                status=409,
+            )
+
+        obj = SLAPolicy.objects.create(
+            company_id=company_id,
+            name=name.strip(),
+            priority=priority,
+            first_response_minutes=first_response_minutes,
+            resolution_minutes=resolution_minutes,
+            is_active=is_active,
+        )
 
         audit(
             company_id,
@@ -2185,7 +2682,18 @@ class NotificationListView(APIView):
                     status=400,
                 )
 
-            qs = qs.filter(id__in=ids)
+            if any(
+                isinstance(item, bool)
+                or not str(item).isdigit()
+                or int(item) <= 0
+                for item in ids
+            ):
+                return Response(
+                    {"ids": ["Every notification ID must be a positive integer."]},
+                    status=400,
+                )
+
+            qs = qs.filter(id__in=[int(item) for item in ids])
 
         updated = qs.update(
             is_read=True,
@@ -2204,6 +2712,7 @@ class NotificationListView(APIView):
 class TicketFeedbackView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, company_id, ticket_id):
         member = membership_for(request.user, company_id)
 
@@ -2213,7 +2722,9 @@ class TicketFeedbackView(APIView):
                 status=403,
             )
 
-        ticket = Ticket.objects.select_related("customer").filter(
+        ticket = Ticket.objects.select_for_update().select_related(
+            "customer"
+        ).filter(
             id=ticket_id,
             company_id=company_id,
             customer__email__iexact=request.user.email,
@@ -2230,18 +2741,27 @@ class TicketFeedbackView(APIView):
                 status=404,
             )
 
-        try:
-            rating = int(request.data.get("rating"))
-
-        except (TypeError, ValueError):
+        raw_rating = request.data.get("rating")
+        if (
+            isinstance(raw_rating, bool)
+            or not str(raw_rating).isdigit()
+        ):
             return Response(
                 {"rating": ["Provide an integer from 1 to 5."]},
                 status=400,
             )
 
+        rating = int(raw_rating)
         if rating < 1 or rating > 5:
             return Response(
                 {"rating": ["Rating must be between 1 and 5."]},
+                status=400,
+            )
+
+        comment = request.data.get("comment", "")
+        if not isinstance(comment, str) or len(comment) > 5000:
+            return Response(
+                {"comment": ["Comment must be text up to 5000 characters."]},
                 status=400,
             )
 
@@ -2251,9 +2771,7 @@ class TicketFeedbackView(APIView):
                 "company_id": company_id,
                 "customer": ticket.customer,
                 "rating": rating,
-                "comment": str(
-                    request.data.get("comment", "")
-                ),
+                "comment": comment.strip(),
             },
         )
 
@@ -2309,6 +2827,11 @@ class CompanyReportsView(APIView):
                         count=Count("id")
                     ).order_by("status")
                 ),
+                "by_priority": list(
+                    tickets.values("priority").annotate(
+                        count=Count("id")
+                    ).order_by("priority")
+                ),
                 "by_category": list(
                     tickets.values(
                         "complaint__category__name"
@@ -2338,13 +2861,23 @@ class CompanyReportsView(APIView):
                 ).count(),
                 "overdue_first_responses": TicketSLA.objects.filter(
                     ticket__company_id=company_id,
+                    ticket__status__in=("open", "in_progress"),
                     first_responded_at__isnull=True,
                     response_due_at__lt=timezone.now(),
                 ).count(),
                 "overdue_resolutions": TicketSLA.objects.filter(
                     ticket__company_id=company_id,
+                    ticket__status__in=("open", "in_progress"),
                     resolved_at__isnull=True,
                     resolution_due_at__lt=timezone.now(),
+                ).count(),
+                "breached_first_responses": TicketSLA.objects.filter(
+                    ticket__company_id=company_id,
+                    first_response_breached_at__isnull=False,
+                ).count(),
+                "breached_resolutions": TicketSLA.objects.filter(
+                    ticket__company_id=company_id,
+                    resolution_breached_at__isnull=False,
                 ).count(),
             },
         })
@@ -2416,6 +2949,7 @@ class CompanySettingsView(APIView):
             )
         })
 
+    @transaction.atomic
     def patch(self, request, company_id):
         if not admin_required(request.user, company_id):
             return Response(
@@ -2480,6 +3014,8 @@ class CompanySettingsView(APIView):
 
 class AISupportView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "ai_support"
 
     def post(self, request, company_id):
         # Verify that the logged-in user is an active customer
@@ -2500,9 +3036,13 @@ class AISupportView(APIView):
             )
 
         # Get the customer's question
-        question = str(
-            request.data.get("question", "")
-        ).strip()
+        raw_question = request.data.get("question", "")
+        if not isinstance(raw_question, str):
+            return Response(
+                {"question": ["Expected a text value."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        question = raw_question.strip()
 
         if not question:
             return Response(

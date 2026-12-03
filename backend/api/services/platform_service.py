@@ -48,7 +48,7 @@ def apply_sla_policy(ticket):
         company=ticket.company,
         is_active=True,
         priority=ticket.priority,
-    ).order_by("id").first()
+    ).order_by("-created_at", "-id").first()
 
     if not policy:
         return None

@@ -394,6 +394,41 @@ class ConversationMessage(models.Model):
         return f"Message on {self.ticket.ticket_number} by {self.sender}"
 
 
+class MessageReadReceipt(models.Model):
+    """
+    Records that a specific conversation participant viewed a message.
+    A separate row per reader avoids treating an administrator's view
+    as proof that the assigned agent or customer has read the message.
+    """
+
+    message = models.ForeignKey(
+        ConversationMessage,
+        on_delete=models.CASCADE,
+        related_name="read_receipts",
+    )
+    reader = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="message_read_receipts",
+    )
+    read_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "message_read_receipts"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "reader"],
+                name="unique_message_read_receipt",
+            )
+        ]
+        indexes = [
+            models.Index(fields=["reader", "read_at"], name="msgread_reader_at_idx"),
+        ]
+
+    def __str__(self):
+        return f"Message {self.message_id} read by {self.reader_id}"
+
+
 class ConversationAttachment(models.Model):
     company = models.ForeignKey(
         Company,
@@ -417,6 +452,115 @@ class ConversationAttachment(models.Model):
 
     def __str__(self):
         return self.original_name
+
+
+class LiveChatSession(models.Model):
+    STATUS_CHOICES = [
+        ("waiting", "Waiting"),
+        ("active", "Active"),
+        ("ended", "Ended"),
+    ]
+
+    company = models.ForeignKey(
+        Company,
+        on_delete=models.CASCADE,
+        related_name="live_chat_sessions",
+    )
+    customer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="customer_live_chat_sessions",
+    )
+    assigned_agent = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_live_chat_sessions",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="waiting",
+    )
+    subject = models.CharField(max_length=200, blank=True)
+    started_at = models.DateTimeField(auto_now_add=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "live_chat_sessions"
+        ordering = ["-started_at"]
+        indexes = [
+            models.Index(
+                fields=["company", "status", "started_at"],
+                name="livechat_company_status_idx",
+            ),
+            models.Index(
+                fields=["customer", "status"],
+                name="livechat_customer_status_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Live chat {self.id} ({self.status})"
+
+
+class LiveChatMessage(models.Model):
+    session = models.ForeignKey(
+        LiveChatSession,
+        on_delete=models.CASCADE,
+        related_name="messages",
+    )
+    sender = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="live_chat_messages",
+    )
+    message = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "live_chat_messages"
+        ordering = ["created_at", "id"]
+        indexes = [
+            models.Index(
+                fields=["session", "created_at"],
+                name="lcmsg_sess_created_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Live chat message {self.id} in session {self.session_id}"
+
+
+class LiveChatMessageReadReceipt(models.Model):
+    message = models.ForeignKey(
+        LiveChatMessage,
+        on_delete=models.CASCADE,
+        related_name="read_receipts",
+    )
+    reader = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="live_chat_read_receipts",
+    )
+    read_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "live_chat_message_read_receipts"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "reader"],
+                name="unique_livechat_message_reader",
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=["reader", "read_at"],
+                name="livechat_read_reader_at_idx",
+            ),
+        ]
 
 
 class FAQCategory(models.Model):
@@ -520,6 +664,8 @@ class TicketSLA(models.Model):
     resolution_due_at = models.DateTimeField()
     first_responded_at = models.DateTimeField(null=True, blank=True)
     resolved_at = models.DateTimeField(null=True, blank=True)
+    first_response_breached_at = models.DateTimeField(null=True, blank=True)
+    resolution_breached_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
