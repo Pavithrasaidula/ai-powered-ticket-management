@@ -2722,7 +2722,9 @@ class TicketFeedbackView(APIView):
                 status=403,
             )
 
-        ticket = Ticket.objects.select_related("customer").filter(
+        ticket = Ticket.objects.select_for_update().select_related(
+            "customer"
+        ).filter(
             id=ticket_id,
             company_id=company_id,
             customer__email__iexact=request.user.email,
