@@ -758,6 +758,39 @@ class ConversationAndFeedbackTests(TestCase):
             1,
         )
 
+    def test_ticket_status_transitions_and_admin_agent_notification(self):
+        self.client.force_authenticate(user=self.admin)
+        admin_update = self.client.patch(
+            self.base + f"admin/tickets/{self.ticket.id}/status/",
+            {"status": "in_progress", "note": "Work started"},
+            format="json",
+        )
+        self.assertEqual(admin_update.status_code, 200)
+        self.assertTrue(
+            Notification.objects.filter(
+                ticket=self.ticket,
+                recipient=self.agent,
+                kind="ticket_status",
+            ).exists()
+        )
+
+        self.client.force_authenticate(user=self.agent)
+        invalid_transition = self.client.patch(
+            self.base + f"agent/tickets/{self.ticket.id}/status/",
+            {"status": "closed"},
+            format="json",
+        )
+        self.assertEqual(invalid_transition.status_code, 400)
+
+        resolved = self.client.patch(
+            self.base + f"agent/tickets/{self.ticket.id}/status/",
+            {"status": "resolved"},
+            format="json",
+        )
+        self.assertEqual(resolved.status_code, 200)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.status, "resolved")
+
     def test_customer_agent_conversation_and_internal_note_visibility(self):
         self.client.force_authenticate(user=self.customer_user)
         response = self.client.post(
