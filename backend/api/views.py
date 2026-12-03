@@ -2771,6 +2771,11 @@ class CompanyReportsView(APIView):
                         count=Count("id")
                     ).order_by("status")
                 ),
+                "by_priority": list(
+                    tickets.values("priority").annotate(
+                        count=Count("id")
+                    ).order_by("priority")
+                ),
                 "by_category": list(
                     tickets.values(
                         "complaint__category__name"
@@ -2800,13 +2805,23 @@ class CompanyReportsView(APIView):
                 ).count(),
                 "overdue_first_responses": TicketSLA.objects.filter(
                     ticket__company_id=company_id,
+                    ticket__status__in=("open", "in_progress"),
                     first_responded_at__isnull=True,
                     response_due_at__lt=timezone.now(),
                 ).count(),
                 "overdue_resolutions": TicketSLA.objects.filter(
                     ticket__company_id=company_id,
+                    ticket__status__in=("open", "in_progress"),
                     resolved_at__isnull=True,
                     resolution_due_at__lt=timezone.now(),
+                ).count(),
+                "breached_first_responses": TicketSLA.objects.filter(
+                    ticket__company_id=company_id,
+                    first_response_breached_at__isnull=False,
+                ).count(),
+                "breached_resolutions": TicketSLA.objects.filter(
+                    ticket__company_id=company_id,
+                    resolution_breached_at__isnull=False,
                 ).count(),
             },
         })
