@@ -529,6 +529,83 @@ class ConversationAndFeedbackTests(TestCase):
         self.assertTrue(sender_response.data[0]["is_read"])
         self.assertIsNotNone(sender_response.data[0]["read_at"])
 
+    def test_attachment_download_is_authorized_and_internal_files_stay_private(self):
+        url = self.base + f"tickets/{self.ticket.id}/messages/"
+        public_file = SimpleUploadedFile(
+            "proof.png",
+            b"\x89PNG\r\n\x1a\n" + b"test-image-data",
+            content_type="image/png",
+        )
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.post(
+            url,
+            {"message": "See attached", "attachments": [public_file]},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 201)
+        attachment_id = response.data["data"]["attachments"][0]["id"]
+        download_url = (
+            self.base
+            + f"tickets/{self.ticket.id}/attachments/{attachment_id}/"
+        )
+
+        self.client.force_authenticate(user=self.agent)
+        download = self.client.get(download_url)
+        self.assertEqual(download.status_code, 200)
+
+        outsider = User.objects.create_user(
+            username="outsider",
+            email="outsider@example.test",
+            password="Strong-test-pass-123",
+        )
+        self.client.force_authenticate(user=outsider)
+        denied = self.client.get(download_url)
+        self.assertEqual(denied.status_code, 404)
+
+        internal_file = SimpleUploadedFile(
+            "internal.png",
+            b"\x89PNG\r\n\x1a\n" + b"internal-image",
+            content_type="image/png",
+        )
+        self.client.force_authenticate(user=self.agent)
+        internal = self.client.post(
+            url,
+            {
+                "message": "Staff-only attachment",
+                "is_internal": True,
+                "attachments": [internal_file],
+            },
+            format="multipart",
+        )
+        self.assertEqual(internal.status_code, 201)
+        internal_attachment_id = internal.data["data"]["attachments"][0]["id"]
+        internal_download_url = (
+            self.base
+            + f"tickets/{self.ticket.id}/attachments/{internal_attachment_id}/"
+        )
+
+        self.client.force_authenticate(user=self.customer_user)
+        internal_download = self.client.get(internal_download_url)
+        self.assertEqual(internal_download.status_code, 404)
+
+    def test_attachment_extension_cannot_spoof_file_content(self):
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.post(
+            self.base + f"tickets/{self.ticket.id}/messages/",
+            {
+                "message": "Spoofed attachment",
+                "attachments": [
+                    SimpleUploadedFile(
+                        "fake.pdf",
+                        b"not a PDF document",
+                        content_type="application/pdf",
+                    )
+                ],
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 400)
+
     def test_internal_note_does_not_satisfy_first_response_sla(self):
         policy = SLAPolicy.objects.create(
             company=self.company,
