@@ -14,6 +14,9 @@ class GoogleAuthError(Exception):
 
 @transaction.atomic
 def authenticate_google_user(token):
+    if not settings.GOOGLE_CLIENT_ID:
+        raise GoogleAuthError("Google sign-in is not configured.")
+
     try:
         id_info = id_token.verify_oauth2_token(
             token,
