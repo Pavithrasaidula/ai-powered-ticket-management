@@ -6,6 +6,7 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from api.views import (
     AISupportView,
     GoogleLoginView,
+    CompanyJoinView,
     RegisterView,
     CompanyRegisterView,
     LoginView,
@@ -83,6 +84,7 @@ urlpatterns = [
 
     # Authentication APIs
     path('auth/google/', GoogleLoginView.as_view(), name='google-login'),
+    path('auth/join-company/', CompanyJoinView.as_view(), name='company-join'),
     path('auth/company/register/', CompanyRegisterView.as_view(), name='company-register'),
     path('auth/register/', RegisterView.as_view(), name='register'),
     path('auth/login/', LoginView.as_view(), name='login'),
