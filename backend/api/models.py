@@ -422,7 +422,7 @@ class MessageReadReceipt(models.Model):
             )
         ]
         indexes = [
-            models.Index(fields=["reader", "read_at"]),
+            models.Index(fields=["reader", "read_at"], name="msgread_reader_at_idx"),
         ]
 
     def __str__(self):
