@@ -418,13 +418,21 @@ class RegisterView(APIView):
             },
         )
 
-        Customer.objects.get_or_create(
+        customer, _customer_created = Customer.objects.get_or_create(
             company=company,
             email=user.email,
             defaults={
                 "first_name": user.first_name or user.username,
                 "last_name": user.last_name or "Customer",
             },
+        )
+        audit(
+            company.id,
+            user,
+            "customer.registered",
+            "Customer",
+            customer.id,
+            request=request,
         )
 
         return Response({
@@ -528,6 +536,15 @@ class CustomerComplaintCreateView(APIView):
             complaint = serializer.save(
                 company=membership.company,
                 customer=customer,
+            )
+            audit(
+                company_id,
+                request.user,
+                "complaint.created",
+                "Complaint",
+                complaint.id,
+                {"subject": complaint.subject},
+                request,
             )
 
             return Response({
@@ -787,6 +804,15 @@ class AdminAgentListView(APIView):
             role=agent_role,
             is_active=True,
         )
+        audit(
+            company_id,
+            request.user,
+            "agent.created",
+            "User",
+            user.id,
+            {"email": user.email},
+            request,
+        )
 
         return Response({
             "message": "Agent created successfully.",
@@ -866,6 +892,14 @@ class AdminAgentDetailView(APIView):
 
             membership.is_active = is_active
             membership.save(update_fields=["is_active"])
+            audit(
+                company_id,
+                request.user,
+                "agent.activated" if is_active else "agent.deactivated",
+                "User",
+                membership.user_id,
+                request=request,
+            )
 
             return Response({
                 "message": (
@@ -911,6 +945,15 @@ class AdminAgentDetailView(APIView):
             setattr(membership.user, field, value)
 
         membership.user.save()
+        audit(
+            company_id,
+            request.user,
+            "agent.updated",
+            "User",
+            membership.user_id,
+            {"updated_fields": sorted(serializer.validated_data.keys())},
+            request,
+        )
 
         return Response({
             "message": "Agent updated successfully.",
@@ -968,6 +1011,15 @@ class AdminCustomerListView(APIView):
 
         if serializer.is_valid():
             customer = serializer.save(company_id=company_id)
+            audit(
+                company_id,
+                request.user,
+                "customer.created",
+                "Customer",
+                customer.id,
+                {"email": customer.email},
+                request,
+            )
 
             return Response({
                 "message": "Customer created successfully.",
@@ -1043,7 +1095,16 @@ class AdminCustomerDetailView(APIView):
         )
 
         if serializer.is_valid():
-            serializer.save()
+            customer = serializer.save()
+            audit(
+                company_id,
+                request.user,
+                "customer.updated",
+                "Customer",
+                customer.id,
+                {"updated_fields": sorted(serializer.validated_data.keys())},
+                request,
+            )
 
             return Response({
                 "message": "Customer updated successfully.",
@@ -1256,6 +1317,15 @@ class AdminTicketCategoryListView(APIView):
 
         if serializer.is_valid():
             category = serializer.save(company=company)
+            audit(
+                company_id,
+                request.user,
+                "ticket_category.created",
+                "TicketCategory",
+                category.id,
+                {"name": category.name},
+                request,
+            )
 
             return Response({
                 "message": "Ticket category created successfully.",
@@ -1331,7 +1401,16 @@ class AdminTicketCategoryDetailView(APIView):
         )
 
         if serializer.is_valid():
-            serializer.save()
+            category = serializer.save()
+            audit(
+                company_id,
+                request.user,
+                "ticket_category.updated",
+                "TicketCategory",
+                category.id,
+                {"updated_fields": sorted(serializer.validated_data.keys())},
+                request,
+            )
 
             message = "Ticket category updated successfully."
 
