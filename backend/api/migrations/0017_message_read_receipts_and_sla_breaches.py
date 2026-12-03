@@ -31,7 +31,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddIndex(
             model_name="messagereadreceipt",
-            index=models.Index(fields=["reader", "read_at"], name="message_rea_reader__f3a8d4_idx"),
+            index=models.Index(fields=["reader", "read_at"], name="msgread_reader_at_idx"),
         ),
         migrations.AddField(
             model_name="ticketsla",
