@@ -1,6 +1,8 @@
 
 from rest_framework import serializers
 from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 
 from api.models import (
     Customer,
@@ -59,6 +61,17 @@ class RegisterSerializer(serializers.ModelSerializer):
         if data["password"] != data["confirm_password"]:
             raise serializers.ValidationError(
                 {"confirm_password": "Passwords do not match."}
+            )
+
+        candidate = User(
+            username=data.get("username", ""),
+            email=data.get("email", ""),
+        )
+        try:
+            validate_password(data["password"], user=candidate)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(
+                {"password": list(error.messages)}
             )
         return data
 
@@ -235,6 +248,17 @@ class AgentCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError({
                 "confirm_password": "Passwords do not match."
             })
+
+        candidate = User(
+            username=data.get("username", ""),
+            email=data.get("email", ""),
+        )
+        try:
+            validate_password(data["password"], user=candidate)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(
+                {"password": list(error.messages)}
+            )
         return data
 
 
