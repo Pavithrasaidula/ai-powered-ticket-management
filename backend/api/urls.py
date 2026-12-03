@@ -34,6 +34,7 @@ from api.views import (
     AgentTicketStatusUpdateView,
     AdminTicketStatusUpdateView,
     TicketConversationView,
+    TicketAttachmentDownloadView,
 
     # Admin Ticket Category APIs
     AdminTicketCategoryListView,
@@ -164,6 +165,11 @@ urlpatterns = [
         'companies/<int:company_id>/tickets/<int:ticket_id>/messages/',
         TicketConversationView.as_view(),
         name='ticket-conversation',
+    ),
+    path(
+        'companies/<int:company_id>/tickets/<int:ticket_id>/attachments/<int:attachment_id>/',
+        TicketAttachmentDownloadView.as_view(),
+        name='ticket-attachment-download',
     ),
 
     # Ticket Status APIs
