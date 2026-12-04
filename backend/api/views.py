@@ -528,6 +528,26 @@ class LoginView(APIView):
 class CustomerComplaintCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
+    def get(self, request, company_id):
+        membership = CompanyMembership.objects.filter(
+            user=request.user, company_id=company_id,
+            company__is_active=True, is_active=True, role__slug="customer",
+        ).first()
+        if membership is None:
+            return Response({"error": "You are not an active customer of this company."}, status=status.HTTP_403_FORBIDDEN)
+        customer = Customer.objects.filter(
+            company_id=company_id, email__iexact=request.user.email, is_active=True,
+        ).first()
+        if customer is None:
+            return Response({"error": "Customer record not found for this company."}, status=status.HTTP_404_NOT_FOUND)
+        complaints = Complaint.objects.filter(
+            company_id=company_id, customer=customer, status="pending",
+        ).select_related("category").order_by("-created_at")
+        return Response([{
+            "id": item.id, "subject": item.subject, "description": item.description,
+            "category": item.category.name, "status": item.status, "created_at": item.created_at,
+        } for item in complaints], status=status.HTTP_200_OK)
+
     @transaction.atomic
     def post(self, request, company_id):
         membership = CompanyMembership.objects.filter(
@@ -739,6 +759,9 @@ class CustomerTicketListView(APIView):
             data.append({
                 "id": ticket.id,
                 "ticket_number": ticket.ticket_number,
+                "subject": ticket.complaint.subject,
+                "category": ticket.complaint.category.name,
+                "priority": ticket.priority,
                 "status": ticket.status,
                 "created_at": ticket.created_at,
                 "status_history": [{
@@ -1276,6 +1299,10 @@ class AdminTicketListView(APIView):
         data = [{
             "id": item.id,
             "ticket_number": item.ticket_number,
+            "subject": item.complaint.subject,
+            "category": item.complaint.category.name,
+            "priority": item.priority,
+            "description": item.complaint.description,
             "status": item.status,
             "customer_id": item.customer.id,
             "customer_name": (
@@ -1305,6 +1332,29 @@ class AdminTicketListView(APIView):
             data,
             status=status.HTTP_200_OK,
         )
+
+
+# =====================================================
+# CUSTOMER/AGENT TICKET CATEGORY OPTIONS
+# =====================================================
+
+class TicketCategoryOptionsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, company_id):
+        if not membership_for(request.user, company_id):
+            return Response(
+                {"error": "Active company membership required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        categories = TicketCategory.objects.filter(
+            company_id=company_id,
+            company__is_active=True,
+            is_active=True,
+        ).order_by("name").values("id", "name", "description")
+
+        return Response(list(categories), status=status.HTTP_200_OK)
 
 
 # =====================================================
@@ -1569,6 +1619,27 @@ class AdminTicketAssignmentView(APIView):
                 "assigned_agent": new_agent.username,
             },
         }, status=status.HTTP_200_OK)
+
+
+class AgentAssignedTicketListView(APIView):
+    permission_classes = [IsAuthenticated, HasCompanyPermission]
+    required_permission = "tickets.view"
+
+    def get(self, request, company_id):
+        membership = membership_for(request.user, company_id)
+        if membership is None or membership.role.slug != "agent":
+            return Response({"error": "Active agent membership is required."}, status=status.HTTP_403_FORBIDDEN)
+        tickets = Ticket.objects.filter(
+            company_id=company_id, company__is_active=True, assigned_agent=request.user,
+        ).select_related("customer", "complaint__category").order_by("-created_at")
+        return Response([{
+            "id": item.id, "ticket_number": item.ticket_number,
+            "subject": item.complaint.subject, "description": item.complaint.description,
+            "category": item.complaint.category.name, "priority": item.priority,
+            "status": item.status,
+            "customer_name": f"{item.customer.first_name} {item.customer.last_name}".strip(),
+            "created_at": item.created_at,
+        } for item in tickets], status=status.HTTP_200_OK)
 
 
 # =====================================================

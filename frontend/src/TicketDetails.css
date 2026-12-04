@@ -344,3 +344,4 @@
     align-items: stretch;
   }
 }
+.ticket-feedback-panel{margin-top:22px;padding:18px;border:1px solid #e6e8f0;border-radius:12px;background:#fff}.ticket-feedback-panel form{display:grid;gap:10px}.ticket-feedback-panel label{display:grid;gap:6px}.ticket-feedback-panel select,.ticket-feedback-panel textarea{padding:9px;border:1px solid #dfe2ec;border-radius:8px}.ticket-feedback-panel button{justify-self:start;padding:10px 14px;border:0;border-radius:8px;background:#5e4bc4;color:white}

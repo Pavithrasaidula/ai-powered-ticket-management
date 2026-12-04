@@ -24,6 +24,7 @@ from api.views import (
 
     # Agent APIs
     AgentPendingComplaintsView,
+    AgentAssignedTicketListView,
     AgentAcceptComplaintView,
 
     # Admin Agent APIs
@@ -43,6 +44,7 @@ from api.views import (
     AdminTicketStatusUpdateView,
     TicketConversationView,
     TicketAttachmentDownloadView,
+    TicketCategoryOptionsView,
 
     # Admin Ticket Category APIs
     AdminTicketCategoryListView,
@@ -89,6 +91,8 @@ urlpatterns = [
     path('companies/<int:company_id>/admin/audit-logs/', AuditLogView.as_view(), name='audit-logs'),
     path('companies/<int:company_id>/admin/settings/', CompanySettingsView.as_view(), name='company-settings'),
 
+    path('companies/<int:company_id>/ticket-categories/', TicketCategoryOptionsView.as_view(), name='ticket-category-options'),
+
     # Live customer support chat
     path(
         'companies/<int:company_id>/live-chat/',
@@ -132,6 +136,7 @@ urlpatterns = [
     ),
 
     # Agent APIs
+    path('companies/<int:company_id>/agent/tickets/', AgentAssignedTicketListView.as_view(), name='agent-ticket-list'),
     path(
         'companies/<int:company_id>/agent/complaints/',
         AgentPendingComplaintsView.as_view(),

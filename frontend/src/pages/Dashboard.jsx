@@ -1,5 +1,6 @@
 
-import { useState } from "react";
+import { useEffect,useState } from "react";
+import { apiRequest } from "../services/api";
 import {
   LayoutDashboard,
   Ticket,
@@ -23,11 +24,14 @@ import {
 } from "lucide-react";
 import "../Dashboard.css";
 
-function Dashboard({ onNavigate }) {
+function Dashboard({ onNavigate, session }) {
+  const role=session?.company?.role||"company_admin";
+  const displayName=session?.user?.username||"User";
+  const companyName=session?.company?.name||"Workspace";
   const [activePage, setActivePage] = useState("Dashboard");
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const navigation = [
+  const allNavigation = [
   { name: "Dashboard", icon: LayoutDashboard },
   { name: "Tickets", icon: Ticket },
   { name: "Customers", icon: Users },
@@ -38,48 +42,39 @@ function Dashboard({ onNavigate }) {
   { name: "AI Assistant", icon: Bot },
   { name: "Knowledge Base", icon: BookOpen },
 ];
+  const navigation=allNavigation.filter(item=>{
+    if(role==="company_admin")return ["Dashboard","Tickets","Customers","Agents","Live Chat","Notifications","Analytics","Knowledge Base"].includes(item.name);
+    if(role==="agent")return ["Dashboard","Tickets","Live Chat","Notifications","Knowledge Base"].includes(item.name);
+    return ["Dashboard","Tickets","Live Chat","Notifications","Knowledge Base","AI Assistant"].includes(item.name);
+  });
+  const [tickets,setTickets]=useState([]);
+  const [dashboardError,setDashboardError]=useState("");
+  const [stats,setStats]=useState([
+    {title:"Total Tickets",value:"—",icon:Ticket,color:"purple",change:""},
+    {title:"Open Tickets",value:"—",icon:AlertCircle,color:"orange",change:""},
+    {title:"In Progress",value:"—",icon:Clock,color:"blue",change:""},
+    {title:"Resolved",value:"—",icon:CheckCircle,color:"green",change:""},
+  ]);
+  useEffect(()=>{
+    let active=true;
+    const companyId=session.company.id,token=session.access;
+    const ticketPath=role==="company_admin"?`/companies/${companyId}/admin/tickets/`:role==="agent"?`/companies/${companyId}/agent/tickets/`:`/companies/${companyId}/customer/tickets/`;
+    Promise.all([apiRequest(ticketPath,{token}),role==="company_admin"?apiRequest(`/companies/${companyId}/admin/reports/`,{token}).catch(()=>null):Promise.resolve(null)]).then(([items,report])=>{
+      if(!active)return;
+      const rows=items||[];
+      setTickets(rows.slice(0,5).map(item=>({id:item.ticket_number||`#${item.id}`,title:item.subject||`Support request #${item.id}`,customer:item.customer_name||session.user.username,priority:item.priority||"—",status:(item.status||"pending").replaceAll("_"," ")})));
+      const statusRows=report?.tickets?.by_status||[],total=report?.tickets?.total??rows.length;
+      const count=name=>statusRows.length?statusRows.filter(item=>item.status===name).reduce((sum,item)=>sum+item.count,0):rows.filter(item=>item.status===name).length;
+      setStats([
+        {title:"Total Tickets",value:total,icon:Ticket,color:"purple",change:""},
+        {title:"Open Tickets",value:statusRows.length?count("open"):count("pending"),icon:AlertCircle,color:"orange",change:""},
+        {title:"In Progress",value:count("in_progress"),icon:Clock,color:"blue",change:""},
+        {title:"Resolved",value:count("resolved")+count("closed"),icon:CheckCircle,color:"green",change:""},
+      ]);
+    }).catch(error=>{if(active){setTickets([]);setDashboardError(error.message||"Unable to load dashboard data.");}});
+    return ()=>{active=false;};
+  },[session.company.id,session.access,session.user.username,role]);
 
-  const tickets = [
-    {
-      id: "#TK-1024",
-      title: "Unable to access my account",
-      customer: "Sarah Johnson",
-      date: "Dec 03, 2026",
-      priority: "High",
-      status: "Open",
-    },
-    {
-      id: "#TK-1023",
-      title: "Payment issue with subscription",
-      customer: "Michael Brown",
-      date: "Dec 03, 2026",
-      priority: "Medium",
-      status: "In Progress",
-    },
-    {
-      id: "#TK-1022",
-      title: "Need help with invoice",
-      customer: "Emily Davis",
-      date: "Dec 02, 2026",
-      priority: "Low",
-      status: "Resolved",
-    },
-    {
-      id: "#TK-1021",
-      title: "Application loading slowly",
-      customer: "David Wilson",
-      date: "Dec 02, 2026",
-      priority: "High",
-      status: "Open",
-    },
-  ];
-
-  const stats = [
-    { title: "Total Tickets", value: "248", icon: Ticket, color: "purple", change: "+12.5%" },
-    { title: "Open Tickets", value: "42", icon: AlertCircle, color: "orange", change: "+4.2%" },
-    { title: "In Progress", value: "18", icon: Clock, color: "blue", change: "-2.4%" },
-    { title: "Resolved", value: "188", icon: CheckCircle, color: "green", change: "+18.2%" },
-  ];
 
   return (
     <div className="dashboard-layout">
@@ -105,7 +100,7 @@ function Dashboard({ onNavigate }) {
         <div className="sidebar-workspace">
           <div className="workspace-avatar">H</div>
           <div>
-            <strong>HelpDesk Workspace</strong>
+            <strong>{companyName}</strong>
             <span>Company account</span>
           </div>
           <ChevronDown size={16} />
@@ -120,22 +115,7 @@ function Dashboard({ onNavigate }) {
               <button
                 key={item.name}
                 className={`nav-item ${activePage === item.name ? "active" : ""}`}
-           onClick={() => {
-if (
-  item.name === "Tickets" ||
-  item.name === "Customers" ||
-  item.name === "Agents" ||
-  item.name === "Live Chat" ||
-  item.name === "Notifications"||
-  
-  item.name === "Knowledge Base"
-) {
-       onNavigate(item.name);
-  } else {
-    setActivePage(item.name);
-  }
-  setSidebarOpen(false);
-}}
+           onClick={() => {onNavigate(item.name);setActivePage(item.name);setSidebarOpen(false);}}
               >
                 <Icon size={19} />
                 <span>{item.name}</span>
@@ -147,27 +127,28 @@ if (
 
         <p className="sidebar-label settings-label">PREFERENCES</p>
 
-        <button
+        {role==="company_admin"&&<button
           className={`nav-item ${activePage === "Settings" ? "active" : ""}`}
-          onClick={() => setActivePage("Settings")}
+          onClick={() => onNavigate("Settings")}
         >
           <Settings size={19} />
           <span>Settings</span>
-        </button>
+        </button>}
 
         <div className="sidebar-bottom">
           <div className="sidebar-help-card">
             <div className="help-card-icon"><Bot size={20} /></div>
             <strong>Need some help?</strong>
             <p>Our support team is here for you.</p>
-            <button onClick={() => setActivePage("Live Chat")}>Contact Support</button>
+            <button onClick={() => onNavigate("Live Chat")}>Contact Support</button>
           </div>
 
-          <div className="sidebar-profile">
+          <button className="nav-item" onClick={()=>onNavigate("Logout")}>Sign out</button>
+        <div className="sidebar-profile">
             <div className="profile-avatar">AD</div>
             <div>
-              <strong>Admin User</strong>
-              <span>Administrator</span>
+              <strong>{displayName}</strong>
+              <span>{role.replaceAll("_"," ")}</span>
             </div>
             <ChevronDown size={17} />
           </div>
@@ -196,7 +177,7 @@ if (
               <span>⌘ K</span>
             </div>
 
-            <button className="notification-button" aria-label="Notifications">
+            <button className="notification-button" aria-label="Notifications" onClick={()=>onNavigate("Notifications")}>
               <Bell size={20} />
               <span className="notification-dot"></span>
             </button>
@@ -209,14 +190,15 @@ if (
           <>
             <section className="dashboard-welcome">
               <div>
-                <h2>Good morning, Admin! 👋</h2>
+                <h2>Welcome back, {displayName}! 👋</h2>
                 <p>Here's your support performance overview.</p>
               </div>
-              <button className="create-ticket-button" onClick={() => onNavigate("Tickets")}>
-                <Plus size={18} /> Create Ticket
+              <button className="create-ticket-button" onClick={() => onNavigate(role==="customer"?"CreateTicket":"Tickets")}>
+                <Plus size={18} /> {role==="customer"?"Create Ticket":"Manage Tickets"}
               </button>
             </section>
 
+            {dashboardError&&<p role="alert">{dashboardError}</p>}
             <section className="dashboard-stats">
               {stats.map((stat) => {
                 const Icon = stat.icon;
@@ -232,7 +214,7 @@ if (
                     </div>
                     <p>{stat.title}</p>
                     <h2>{stat.value}</h2>
-                    <span className="stat-caption">Compared to last month</span>
+                    <span className="stat-caption">Current workspace totals</span>
                   </div>
                 );
               })}
@@ -245,7 +227,7 @@ if (
                     <h3>Recent Tickets</h3>
                     <p>Track and manage latest support requests.</p>
                   </div>
-                  <button onClick={() => setActivePage("Tickets")}>View all <ArrowUpRight size={15} /></button>
+                  <button onClick={() => onNavigate("Tickets")}>View all <ArrowUpRight size={15} /></button>
                 </div>
 
                 <div className="ticket-table-wrap">
@@ -287,35 +269,17 @@ if (
                 <div className="dashboard-panel overview-panel">
                   <h3>Quick Overview</h3>
                   <p>Your support activity</p>
-                  <div className="overview-row">
-                    <span>Resolved tickets</span><strong>188</strong>
-                  </div>
-                  <div className="overview-progress">
-                    <span style={{ width: "76%" }}></span>
-                  </div>
-                  <div className="overview-row">
-                    <span>Pending tickets</span><strong>42</strong>
-                  </div>
-                  <div className="overview-progress orange-progress">
-                    <span style={{ width: "35%" }}></span>
-                  </div>
-                  <div className="overview-row">
-                    <span>Active tickets</span><strong>18</strong>
-                  </div>
-                  <div className="overview-progress blue-progress">
-                    <span style={{ width: "22%" }}></span>
-                  </div>
-                </div>
+                  <div className="overview-row"><span>Resolved tickets</span><strong>{stats.find(item=>item.title==="Resolved")?.value??0}</strong></div><div className="overview-progress"><span style={{width:stats[0]?.value?(`${Number(stats[3]?.value||0)/Number(stats[0]?.value)*100}%`):"0%"}}/></div><div className="overview-row"><span>Open / pending</span><strong>{stats.find(item=>item.title==="Open Tickets")?.value??0}</strong></div><div className="overview-progress orange-progress"><span style={{width:stats[0]?.value?(`${Number(stats[1]?.value||0)/Number(stats[0]?.value)*100}%`):"0%"}}/></div><div className="overview-row"><span>In progress</span><strong>{stats.find(item=>item.title==="In Progress")?.value??0}</strong></div><div className="overview-progress blue-progress"><span style={{width:stats[0]?.value?(`${Number(stats[2]?.value||0)/Number(stats[0]?.value)*100}%`):"0%"}}/></div></div>
 
-                <div className="ai-assistant-card">
+                {role==="customer"&&<div className="ai-assistant-card">
                   <div className="ai-card-icon"><Bot size={23} /></div>
                   <span>AI POWERED</span>
                   <h3>Meet your AI Assistant</h3>
                   <p>Get smart suggestions and resolve tickets faster.</p>
-                  <button onClick={() => setActivePage("AI Assistant")}>
+                  <button onClick={() => onNavigate("AI Assistant")}>
                     Explore AI Assistant <ArrowUpRight size={16} />
                   </button>
-                </div>
+                </div>}
               </div>
             </section>
           </>

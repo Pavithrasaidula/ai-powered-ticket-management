@@ -1,0 +1,11 @@
+const API_BASE=(import.meta.env.VITE_API_BASE_URL||"/api").replace(/\/$/,"");
+export class ApiError extends Error{constructor(message,status,data){super(message);this.name="ApiError";this.status=status;this.data=data;}}
+async function readResponse(response){const type=response.headers.get("content-type")||"";return type.includes("application/json")?response.json():response.text();}
+function errorMessage(data){if(typeof data==="string")return data;if(data?.error)return typeof data.error==="string"?data.error:JSON.stringify(data.error);if(data?.detail)return String(data.detail);if(data&&typeof data==="object")return Object.values(data).flat().map(String).join(" ");return "Request failed.";}
+export async function apiRequest(path,{token,body,headers={},...options}={}){
+ const url=`${API_BASE}${path.startsWith("/")?path:`/${path}`}`;
+ const makeRequest=access=>fetch(url,{...options,headers:{...(body instanceof FormData?{}:{"Content-Type":"application/json"}),...(access?{Authorization:`Bearer ${access}`}:{}),...headers},...(body!==undefined?{body:body instanceof FormData?body:JSON.stringify(body)}:{})});
+ let response=await makeRequest(token);
+ if(response.status===401&&token){try{const stored=JSON.parse(sessionStorage.getItem("helpdeskai.session")||"null");if(stored?.access&&stored.access!==token){response=await makeRequest(stored.access);}else if(stored?.refresh){const refreshedResponse=await fetch(`${API_BASE}/auth/token/refresh/`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({refresh:stored.refresh})});if(refreshedResponse.ok){const refreshed=await refreshedResponse.json();sessionStorage.setItem("helpdeskai.session",JSON.stringify({...stored,access:refreshed.access}));response=await makeRequest(refreshed.access);}else sessionStorage.removeItem("helpdeskai.session");}}catch{sessionStorage.removeItem("helpdeskai.session");}}
+ const data=await readResponse(response);if(!response.ok)throw new ApiError(errorMessage(data),response.status,data);return data;
+}
