@@ -280,3 +280,5 @@
     flex-direction: column;
   }
 }
+
+.customer-heading-actions{display:flex;gap:8px}.customer-add-button{border:0;border-radius:8px;background:#6556df;color:#fff;padding:10px 13px;font-size:12px;font-weight:700;cursor:pointer}.customer-notice{padding:11px 14px;border-radius:9px;background:#eaf8f0;color:#237b50;font-size:12px}.customer-create-form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:10px;align-items:end;background:#fff;border:1px solid #ececf3;border-radius:12px;padding:16px;margin:0 0 18px}.customer-create-form label{display:grid;gap:6px;color:#55566b;font-size:11px;text-transform:capitalize}.customer-create-form input{min-width:0;border:1px solid #e4e4ee;border-radius:8px;padding:10px;font-size:12px}.customer-create-form button{border:0;border-radius:8px;background:#6556df;color:#fff;padding:11px 13px;font-size:11px;font-weight:700;cursor:pointer}@media(max-width:850px){.customer-create-form{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:550px){.customer-heading-actions{width:100%}.customer-create-form{grid-template-columns:1fr}}

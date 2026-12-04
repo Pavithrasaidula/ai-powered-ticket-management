@@ -21,6 +21,7 @@ import {
   X,
   ChevronDown,
   BookOpen,
+  ShieldCheck,
 } from "lucide-react";
 import "../Dashboard.css";
 
@@ -30,6 +31,8 @@ function Dashboard({ onNavigate, session }) {
   const companyName=session?.company?.name||"Workspace";
   const [activePage, setActivePage] = useState("Dashboard");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const initials=(displayName||"U").trim().split(/\s+/).slice(0,2).map(x=>x[0]).join("").toUpperCase();
 
   const allNavigation = [
   { name: "Dashboard", icon: LayoutDashboard },
@@ -41,9 +44,10 @@ function Dashboard({ onNavigate, session }) {
   { name: "Analytics", icon: BarChart3 },
   { name: "AI Assistant", icon: Bot },
   { name: "Knowledge Base", icon: BookOpen },
+  { name: "Administration", icon: ShieldCheck },
 ];
   const navigation=allNavigation.filter(item=>{
-    if(role==="company_admin")return ["Dashboard","Tickets","Customers","Agents","Live Chat","Notifications","Analytics","Knowledge Base"].includes(item.name);
+    if(role==="company_admin")return ["Dashboard","Tickets","Customers","Agents","Live Chat","Notifications","Analytics","Knowledge Base","Administration"].includes(item.name);
     if(role==="agent")return ["Dashboard","Tickets","Live Chat","Notifications","Knowledge Base"].includes(item.name);
     return ["Dashboard","Tickets","Live Chat","Notifications","Knowledge Base","AI Assistant"].includes(item.name);
   });
@@ -145,7 +149,7 @@ function Dashboard({ onNavigate, session }) {
 
           <button className="nav-item" onClick={()=>onNavigate("Logout")}>Sign out</button>
         <div className="sidebar-profile">
-            <div className="profile-avatar">AD</div>
+            <div className="profile-avatar">{initials}</div>
             <div>
               <strong>{displayName}</strong>
               <span>{role.replaceAll("_"," ")}</span>
@@ -173,7 +177,7 @@ function Dashboard({ onNavigate, session }) {
           <div className="header-actions">
             <div className="dashboard-search">
               <Search size={18} />
-              <input placeholder="Search anything..." />
+              <input placeholder="Search recent tickets..." value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} aria-label="Search recent tickets" />
               <span>⌘ K</span>
             </div>
 
@@ -182,7 +186,7 @@ function Dashboard({ onNavigate, session }) {
               <span className="notification-dot"></span>
             </button>
 
-            <div className="header-avatar">AD</div>
+            <div className="header-avatar">{initials}</div>
           </div>
         </header>
 
@@ -241,7 +245,7 @@ function Dashboard({ onNavigate, session }) {
                       </tr>
                     </thead>
                     <tbody>
-                      {tickets.map((ticket) => (
+                      {tickets.filter(ticket=>`${ticket.id} ${ticket.title} ${ticket.customer} ${ticket.status}`.toLowerCase().includes(searchQuery.toLowerCase())).map((ticket) => (
                         <tr key={ticket.id}>
                           <td>
                             <strong>{ticket.title}</strong>
@@ -262,6 +266,7 @@ function Dashboard({ onNavigate, session }) {
                       ))}
                     </tbody>
                   </table>
+                  {tickets.filter(ticket=>`${ticket.id} ${ticket.title} ${ticket.customer} ${ticket.status}`.toLowerCase().includes(searchQuery.toLowerCase())).length===0&&<p className="dashboard-no-results">No recent tickets match your search.</p>}
                 </div>
               </div>
 
