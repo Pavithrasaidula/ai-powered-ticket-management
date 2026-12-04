@@ -1,0 +1,9 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/auth/login/
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: '{"email":"customer2@example.com","password":"Test@12345"}'
+order: 2000

@@ -1,0 +1,9 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/companies/1/complaints/
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: '{"subject":"Unable to access account","description":"I cannot log in to my account.","category":1}'
+order: 1000

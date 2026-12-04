@@ -1,0 +1,9 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/companies/1/admin/sla-policies/
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: '{"name":"Standard","priority":"medium","first_response_minutes":240,"resolution_minutes":1440}'
+order: 12000

@@ -1,0 +1,9 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/companies/1/agent/tickets/1/status/
+method: PATCH
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: '{"status":"in_progress"}'
+order: 3000

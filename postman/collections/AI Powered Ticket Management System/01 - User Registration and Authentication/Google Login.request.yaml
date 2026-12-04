@@ -1,0 +1,9 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/auth/google/
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: '{"id_token":"PASTE_GOOGLE_ID_TOKEN_HERE","company_id":1}'
+order: 4000

@@ -1,0 +1,9 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/companies/1/tickets/1/feedback/
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: '{"rating":5,"comment":"Great support"}'
+order: 3000

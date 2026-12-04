@@ -1,0 +1,9 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/companies/1/faqs/
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: '{"category":1,"question":"How do I reset my password?","answer":"Use the password reset link.","is_published":true}'
+order: 2000

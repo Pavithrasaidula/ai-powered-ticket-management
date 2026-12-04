@@ -1,0 +1,4 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/companies/1/customer/tickets/
+method: GET
+order: 2000

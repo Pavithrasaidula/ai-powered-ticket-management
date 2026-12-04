@@ -1,0 +1,9 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/companies/1/live-chat/
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: '{"subject":"Need help"}'
+order: 2000
